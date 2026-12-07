@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "X Company Context (ZoomInfo)",
+  "version": "0.1.0",
+  "description": "Badges every X author with their company's size and kind from ZoomInfo, so you can tell whose advice fits your stage.",
+  "permissions": ["storage", "sidePanel"],
+  "host_permissions": ["https://mcp.zoominfo.com/*"],
+  "background": { "service_worker": "src/background.js", "type": "module" },
+  "side_panel": { "default_path": "sidepanel/panel.html" },
+  "action": { "default_title": "X Company Context", "default_icon": { "128": "icons/icon128.png" } },
+  "icons": { "128": "icons/icon128.png" },
+  "content_scripts": [
+    {
+      "matches": ["https://x.com/*", "https://twitter.com/*", "http://localhost/demo/*", "http://127.0.0.1/demo/*"],
+      "js": ["src/content.js"],
+      "css": ["src/content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

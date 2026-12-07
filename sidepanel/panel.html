@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>X Company Context</title>
+  <link rel="stylesheet" href="panel.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <h1>X Company Context</h1>
+    </div>
+    <span id="mode-pill" class="pill"></span>
+  </header>
+
+  <div id="approval" class="banner" hidden>
+    <p><strong>Live lookup budget used up.</strong> <span id="approval-text"></span></p>
+    <div class="row">
+      <button data-extra="10">Allow 10 more</button>
+      <button data-extra="50">Allow 50 more</button>
+    </div>
+  </div>
+
+  <section id="stage" class="card">
+    <h2>Your stage</h2>
+    <p class="hint">Posts from companies like yours get an outlined badge. Advice from very different companies can fade out.</p>
+    <div class="tiers" id="tier-buttons"></div>
+    <div class="row">
+      <label>Kind
+        <select id="me-kind">
+          <option>Operator</option><option>Agency</option><option>Investor</option><option>Media</option>
+        </select>
+      </label>
+      <label class="toggle"><input type="checkbox" id="fade-far" /> Fade far-off companies</label>
+    </div>
+  </section>
+
+  <section id="detail" class="card" hidden></section>
+
+  <section class="card">
+    <h2>Recently sized <span class="count" id="recent-count"></span></h2>
+    <div id="mix" class="mix"></div>
+    <ul id="recent" class="recent"></ul>
+    <p id="recent-empty" class="hint">Scroll x.com. Each author gets a badge, and the ones you click show up here.</p>
+  </section>
+
+  <details class="card" id="settings">
+    <summary>Settings</summary>
+    <label>Data source
+      <select id="mode">
+        <option value="sample">Sample data (no credits)</option>
+        <option value="live">ZoomInfo MCP (live, uses credits)</option>
+      </select>
+    </label>
+    <div id="live-fields">
+      <label>MCP endpoint <input id="mcp-url" placeholder="https://mcp.zoominfo.com/mcp" /></label>
+      <label>Access token <input id="token" type="password" autocomplete="off" placeholder="Bearer token from your ZoomInfo MCP sign-in" /></label>
+      <button id="discover">List ZoomInfo tools</button>
+      <div id="tool-pickers" hidden>
+        <label>Company lookup tool <select id="tool-company"></select></label>
+        <label>Contact lookup tool <select id="tool-person"></select></label>
+      </div>
+      <ul id="tool-list" class="tools"></ul>
+    </div>
+    <label>My past employers <span class="hint">(one per line; their people get a ★)</span>
+      <textarea id="past" rows="3" placeholder="Globex&#10;initech.com"></textarea>
+    </label>
+    <div class="row">
+      <button id="save">Save</button>
+      <button id="clear" class="ghost">Clear cache</button>
+    </div>
+    <p id="saved" class="hint" hidden>Saved.</p>
+  </details>
+
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

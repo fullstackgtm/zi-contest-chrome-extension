@@ -1,0 +1,56 @@
+.zic-badge {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  padding: 0 7px;
+  height: 18px;
+  border-radius: 9px;
+  font: 500 11px/18px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  color: rgb(83, 100, 113);
+  background: rgba(83, 100, 113, 0.08);
+  border: 1px solid transparent;
+  transition: opacity 160ms ease, background 160ms ease;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+.zic-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+}
+.zic-badge:hover { background: rgba(83, 100, 113, 0.16); }
+.zic-idle, .zic-pending { opacity: 0.55; }
+.zic-anonymous, .zic-unmatched { opacity: 0.6; font-style: italic; }
+.zic-error { color: rgb(190, 60, 60); }
+.zic-needs-approval { color: rgb(160, 110, 0); border-color: rgba(160, 110, 0, 0.35); }
+
+/* Size tiers: one hue each, muted so the timeline stays calm. */
+.zic-tier-solo       { color: rgb(120, 92, 170); background: rgba(120, 92, 170, 0.10); }
+.zic-tier-startup    { color: rgb(22, 128, 94);  background: rgba(22, 128, 94, 0.10); }
+.zic-tier-midmarket  { color: rgb(29, 105, 170); background: rgba(29, 105, 170, 0.10); }
+.zic-tier-enterprise { color: rgb(150, 82, 40);  background: rgba(150, 82, 40, 0.10); }
+
+/* Same stage and kind as the reader. */
+.zic-rel-match { border-color: currentColor; }
+.zic-rel-match::before { opacity: 1; }
+.zic-past::after { content: "★"; font-size: 9px; }
+
+article.zic-faded { opacity: 0.38; transition: opacity 200ms ease; }
+article.zic-faded:hover { opacity: 1; }
+
+@media (prefers-color-scheme: dark) {
+  .zic-badge { color: rgb(139, 152, 165); background: rgba(139, 152, 165, 0.12); }
+  .zic-tier-solo       { color: rgb(180, 160, 230); background: rgba(180, 160, 230, 0.12); }
+  .zic-tier-startup    { color: rgb(90, 200, 160);  background: rgba(90, 200, 160, 0.12); }
+  .zic-tier-midmarket  { color: rgb(110, 170, 235); background: rgba(110, 170, 235, 0.12); }
+  .zic-tier-enterprise { color: rgb(230, 160, 110); background: rgba(230, 160, 110, 0.12); }
+}
