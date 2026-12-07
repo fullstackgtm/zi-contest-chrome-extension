@@ -57,7 +57,7 @@ test("normalizeCompany reads a nested enrich-style payload", () => {
   assert.equal(c.name, "Acme");
   assert.equal(c.domain, "acme.com");
   assert.equal(c.employees, 812);
-  assert.equal(c.revenueUsd, 95_000_000);
+  assert.equal(c.revenueUsd, 95000);
   assert.equal(c.industry, "Software");
 });
 
@@ -75,4 +75,14 @@ test("sample client resolves the demo profiles end to end", async () => {
     assert.equal(got?.name, want, profile.handle);
     assert.match(got.provenance.source, /Sample/);
   }
+});
+
+test("normalizeCompany reads real ZoomInfo MCP shapes (values made up)", () => {
+  const search = { data: [{ attributes: { city: "Denver", country: "United States", employeeCount: "812", name: "Acme", revenue: 95000000, state: "Colorado", website: "www.acme.com" }, id: "123", type: "Company" }], meta: { totalResults: 1 } };
+  const s = normalizeCompany(search);
+  assert.deepEqual([s.id, s.name, s.domain, s.employees, s.revenueUsd], ["123", "Acme", "acme.com", 812, 95_000_000]);
+  const enrich = { company_1: { success: true, data: { id: "123", name: "Acme", website: "www.acme.com", industries: ["Business Services", "Advertising & Marketing"], primaryIndustry: ["Business Services"], employeeCount: 812, revenue: "95000000", industry: "Business Services" } } };
+  const e = normalizeCompany(enrich);
+  assert.equal(e.industry, "Business Services");
+  assert.equal(badgeFor(e, { tier: "startup" }).kind, "Agency");
 });

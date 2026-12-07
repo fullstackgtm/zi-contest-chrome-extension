@@ -46,15 +46,24 @@ shows it.
 ### Going live
 
 Settings → Data source **ZoomInfo MCP** → paste an access token → **List
-ZoomInfo tools**. The extension picks the company and contact tools by name, and
-you can override the pick. It fills each tool's input fields by name (domain,
-website, company name, first and last name), with a result limit of 1.
+ZoomInfo tools**. Tools used (checked against the live server on 2026-12-07):
+
+| Tool | Used for | Credits |
+| --- | --- | --- |
+| `search_companies` (by website or name, pageSize 1) | Name, headcount, revenue, HQ → the size badge | Free |
+| `enrich_companies` (by companyId) | Industries → Agency / Investor / Media kind | 1 per company not under management |
+| `enrich_contacts` (fullName + companyId), on click | Title, management level | 1 |
+
+Not used: `search_intent`, `search_scoops`, `enrich_company_signals`,
+`account_research` and the audience tools. Those are candidates for a
+"what is this company doing right now" line.
 
 ### Credits
 
-Sample mode spends nothing. Live mode starts with a budget of **10 ZoomInfo
-calls**. When the budget runs out, lookups stop and the panel asks you to allow
-10 or 50 more. Results are cached for 7 days per company and per author. Each
+Sample mode spends nothing. In live mode, sizing uses the free search, so
+badges never stop. Only credit-bearing calls count against a budget of **10**.
+When it runs out, badges keep their size but skip the industry enrich, and the
+panel asks you to allow 10 or 50 more. Results are cached for 7 days per company and per author. Each
 author tries at most 2 company candidates, and title lookups only run when you
 click.
 
@@ -74,9 +83,9 @@ accounts isn't built yet; matches would be weak, so they'd need their own low-co
 
 ## Known limits
 
-- The live ZoomInfo path is untested against the real server: the tool names
-  and response shapes come from discovery at runtime, and `normalizeCompany`
-  reads whatever fields look like name, employees and revenue.
+- Tool names and response shapes were checked against the real server, using one
+  free search and one 1-credit enrich. The extension's own live connection
+  has not run yet: it needs an OAuth access token for mcp.zoominfo.com.
 - X's internal profile API (query id read from X's bundle, feature flags learned
   from its 400 response) is unofficial and can break. When it fails, profiles
   are still read from hover cards and profile pages, and the badge says

@@ -44,6 +44,9 @@ function sampleClient() {
       );
       return hit ? { ...hit, provenance: prov("sample.company_lookup", { [candidate.kind]: candidate.value }) } : null;
     },
+    async enrichCompany(company) {
+      return company; // fixtures already carry industry
+    },
     async lookupPerson(fullName, company) {
       const hit = SAMPLE_PEOPLE.find((p) => p.name.toLowerCase() === fullName.toLowerCase() && p.domain === company.domain);
       return hit ? { ...hit, provenance: prov("sample.person_lookup", { name: fullName, domain: company.domain }) } : null;
@@ -133,18 +136,32 @@ function liveClient(config) {
     mode: "live",
     costsCredits: true,
     listTools,
+    // search_companies is free: name, headcount, revenue, HQ. No industry.
     async lookupCompany(candidate) {
-      const tool = await pickTool("company");
-      const args = argsFor(tool, candidate.kind === "domain" ? { domain: candidate.value } : { name: candidate.value });
-      const r = await call(tool.name, args);
+      const tool = config.tools?.company || "search_companies";
+      const args = candidate.kind === "domain"
+        ? { companyWebsite: `https://www.${candidate.value}`, pageSize: 1 }
+        : { companyName: candidate.value, pageSize: 1 };
+      args.userIntent = "Size an X.com author's employer for a company-context badge";
+      const r = await call(tool, args);
       const c = normalizeCompany(payloadOf(r));
-      return c ? { ...c, provenance: { source: "ZoomInfo MCP", tool: tool.name, args, at: new Date().toISOString() } } : null;
+      return c ? { ...c, provenance: { source: "ZoomInfo MCP", tool, args, at: new Date().toISOString(), credits: 0 } } : null;
+    },
+    // enrich_companies costs one credit per record not already under management.
+    async enrichCompany(company) {
+      const tool = "enrich_companies";
+      const args = { companies: [{ companyId: company.id }],
+        requiredFields: ["name", "website", "employeeCount", "revenue", "industries", "primaryIndustry", "city", "state", "country", "description"],
+        userIntent: "Industry for an X.com author's employer (agency/investor detection)" };
+      const c = normalizeCompany(payloadOf(await call(tool, args)));
+      return c ? { ...c, provenance: { source: "ZoomInfo MCP", tool, args, at: new Date().toISOString(), credits: 1 } } : null;
     },
     async lookupPerson(fullName, company) {
-      const tool = await pickTool("person");
-      const [first, ...rest] = fullName.trim().split(/\s+/);
-      const args = argsFor(tool, { fullName, firstName: first, lastName: rest.join(" "), domain: company.domain, name: company.name, companyId: company.id });
-      const r = await call(tool.name, args);
+      const tool = config.tools?.person || "enrich_contacts";
+      const args = { contacts: [company.id ? { fullName, companyId: company.id } : { fullName, companyName: company.name }],
+        requiredFields: ["firstName", "lastName", "jobTitle", "managementLevel", "jobFunction", "companyName"],
+        userIntent: "Role of an X.com author at their employer, for a context badge" };
+      const r = await call(tool, args);
       const p = normalizePerson(payloadOf(r));
       return p ? { ...p, provenance: { source: "ZoomInfo MCP", tool: tool.name, args, at: new Date().toISOString() } } : null;
     },
@@ -244,7 +261,11 @@ function num(v) {
 }
 
 export function normalizeCompany(payload) {
-  const rec = findRecord(payload, (o) => Object.keys(o).some((k) => /employee/i.test(k)) && Object.keys(o).some((k) => /name/i.test(k)));
+  const looks = (o) => {
+    const keys = Object.keys({ ...o, ...(o.attributes || {}) });
+    return keys.some((k) => /employee/i.test(k)) && keys.some((k) => /name/i.test(k));
+  };
+  const rec = findRecord(payload, looks);
   if (!rec) return null;
   const flat = { ...rec, ...(rec.attributes || {}) };
   const revenue = num(pick(flat, /^revenue$|revenue(in)?(usd|amount)?$/i));
@@ -254,10 +275,10 @@ export function normalizeCompany(payload) {
     name: pick(flat, /^(company)?name$/i),
     domain: (pick(flat, /website|domain/i) || "").toString().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0] || undefined,
     employees: num(pick(flat, /employee(count)?$|employees/i)),
-    // ZoomInfo reports revenue in thousands of USD on some endpoints.
-    revenueUsd: revenue != null && revenue < 100_000 ? revenue * 1000 : revenue,
+    // search_companies and enrich_companies both return revenue in plain USD.
+    revenueUsd: revenue,
     industry: Array.isArray(industry) ? industry[0]?.name ?? industry[0] : industry?.name ?? industry,
-    subIndustries: [].concat(pick(flat, /subindustr/i) || []).map((x) => x?.name ?? x),
+    subIndustries: [].concat(flat.industries || pick(flat, /subindustr/i) || []).map((x) => x?.name ?? x),
     hq: [pick(flat, /^city$/i), pick(flat, /^state$/i), pick(flat, /^country$/i)].filter(Boolean).join(", ") || undefined,
     description: pick(flat, /description/i),
   };

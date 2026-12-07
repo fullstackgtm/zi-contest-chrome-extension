@@ -81,13 +81,19 @@ async function resolve(profile, settings) {
       steps.push({ text: `${c.source} → "${c.value}" → cached ${company.company ? company.company.name : "no match"}` });
       company = company.company;
     } else {
-      if (!(await spend(settings))) {
-        out.status = "needs-approval";
-        steps.push({ text: `Stopped before looking up "${c.value}": the approved live-call budget is used up.` });
-        return out; // not cached, so it retries after approval
-      }
       try {
-        company = await zi.lookupCompany(c);
+        company = await zi.lookupCompany(c); // free search
+        // Industry (agency/investor) needs a paid enrich; only within budget.
+        if (company?.id && zi.mode === "live") {
+          if (await spend(settings)) {
+            const rich = await zi.enrichCompany(company);
+            if (rich) company = { ...company, ...rich, id: company.id };
+            steps.push({ text: `Enriched ${company.name} for industry (1 ZoomInfo credit)` });
+          } else {
+            out.creditsPaused = true;
+            steps.push({ text: `Skipped industry enrich for ${company.name}: credit budget used up. Size comes from the free search.` });
+          }
+        }
       } catch (e) {
         out.status = "error";
         out.error = e instanceof ZiError ? e.message : String(e);
