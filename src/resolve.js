@@ -149,8 +149,14 @@ export function companyCandidates(profile) {
   }
 
   if (profile.affiliation?.name) {
-    add({ kind: "name", value: profile.affiliation.name, confidence: 0.95, source: "X affiliation badge",
-      evidence: `Verified affiliation: ${profile.affiliation.name}` });
+    // The badge proves the affiliation, but a bare name search can land on a
+    // namesake ("Anomaly" → an ad agency, not anoma.ly). When we can see the
+    // affiliate's account and it shows no website, rank the name below the
+    // concrete website clues (the products they say they're building).
+    const aff = linked[String(profile.affiliation.handle || "").toLowerCase()];
+    const siteless = aff && !affSite;
+    add({ kind: "name", value: profile.affiliation.name, confidence: siteless ? 0.78 : 0.95, source: "X affiliation badge",
+      evidence: `Verified affiliation: ${profile.affiliation.name}${siteless ? " (its X account shows no website)" : ""}` });
   }
 
   const webHost = hostOf(profile.website);
@@ -225,4 +231,24 @@ function snippet(text, needle) {
   if (i < 0) return text.slice(0, 80);
   const start = Math.max(0, i - 30);
   return (start > 0 ? "…" : "") + text.slice(start, i + needle.length + 30).trim() + (i + needle.length + 30 < text.length ? "…" : "");
+}
+
+/**
+ * A name match that contradicts what we know. If the profile ties this name to
+ * a domain (mailyard.ai for "Mailyard") and ZoomInfo had nothing on that
+ * domain, then a "Mailyard" somewhere else (mailyard.com.cn) is a different
+ * company. Returns the domain it conflicts with, or null.
+ */
+export function conflictingDomain(nameValue, company, missedDomains) {
+  const name = squash(nameValue);
+  const companyName = squash(company?.name);
+  const have = rootDomain(hostOf(company?.domain) || "");
+  for (const d of missedDomains || []) {
+    const label = squash(String(d).split(".")[0]);
+    if (label.length < 3) continue;
+    const sameName = label === name || handleVariants(nameValue).some((v) => squash(v) === label) ||
+      companyName.includes(label);
+    if (sameName && rootDomain(d) !== have) return d;
+  }
+  return null;
 }

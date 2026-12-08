@@ -150,3 +150,24 @@ test("the model's company-website answer is parsed strictly", async () => {
   assert.equal(parseDomainAnswer("garbage"), null);
   assert.match(domainPrompt("Sentry", "Bio: eng @getsentry"), /Company name: Sentry\nMentioned in: Bio: eng @getsentry/);
 });
+
+test("a name match at another domain is rejected when the profile's domain for that name missed", async () => {
+  const { conflictingDomain } = await import("../src/resolve.js");
+  const hubei = { name: "Hubei Mailyard Share", domain: "mailyard.com.cn" };
+  assert.equal(conflictingDomain("Mailyard", hubei, new Set(["mailyard.ai"])), "mailyard.ai");
+  assert.equal(conflictingDomain("Mailyard AI", hubei, new Set(["mailyard.ai"])), "mailyard.ai");
+  assert.equal(conflictingDomain("Mailyard", { name: "Mailyard", domain: "mailyard.ai" }, new Set(["mailyard.ai"])), null);
+  assert.equal(conflictingDomain("Mailyard", hubei, new Set()), null); // no known domain: nothing to contradict
+  assert.equal(conflictingDomain("Atlan", { name: "Atlan", domain: "atlan.com" }, new Set(["janedoe.com"])), null);
+});
+
+test("an affiliation with no website ranks below the product the bio names", () => {
+  const dax = { handle: "thdxr", name: "dax", website: "https://thdxr.com", bio: "building @opencode at @anomalyco\nnot the ceo",
+    affiliation: { handle: "anomalyco", name: "Anomaly" },
+    linked: { anomalyco: { name: "Anomaly", website: "", verifiedType: "Business" }, opencode: { name: "OpenCode", website: "https://opencode.ai" } } };
+  const cs = top(dax);
+  assert.equal(cs[0], "domain:opencode.ai");
+  assert.ok(cs.indexOf("name:Anomaly") > cs.indexOf("domain:opencode.ai"));
+  // The badge's account wasn't loaded: no reason to doubt the name.
+  assert.equal(top({ ...dax, linked: {} })[0], "name:Anomaly");
+});
