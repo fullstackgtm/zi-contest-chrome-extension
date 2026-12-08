@@ -1,7 +1,7 @@
 // Service worker: resolves X profiles to companies, caches, and enforces the
 // live-credit budget. Content scripts and the side panel talk to it by message.
 
-import { companyCandidates, rootDomain } from "./resolve.js";
+import { companyCandidates, conflictingDomain, rootDomain } from "./resolve.js";
 import { badgeFor } from "./classify.js";
 import { createZoomInfo, normName, ZiError, ZI_MCP_URL } from "./zoominfo.js";
 import * as oauth from "./oauth.js";
@@ -22,7 +22,7 @@ const DEFAULTS = {
 const TTL_MS = 7 * 24 * 3600 * 1000;
 const MAX_CANDIDATES_LIVE = 3; // search_companies is free; only the enrich costs
 // Bump when resolution logic changes, so cached "no company" results are redone.
-const RESOLVER_V = 7;
+const RESOLVER_V = 9;
 
 chrome.runtime.onInstalled.addListener(async () => {
   const { settings } = await chrome.storage.local.get("settings");
@@ -335,14 +335,26 @@ async function resolve(profile, settings) {
     return fresh;
   }
 
+  // Domains the profile gave us that ZoomInfo has no company for.
+  const missedDomains = new Set();
+  function vetConflict(c, company) {
+    if (!company || c.kind !== "name") return company;
+    const d = conflictingDomain(c.value, company, missedDomains);
+    if (!d) return company;
+    steps.push({ text: `Skipped ${company.name} (${company.domain || "no domain"}): this profile's ${c.value} is ${d}, which ZoomInfo doesn't have, so it's a different company` });
+    return null;
+  }
+
   async function lookup(c) {
     const companyKey = `c${RESOLVER_V}:${settings.mode}:${c.kind}:${c.value.toLowerCase()}`;
     const cached = (await chrome.storage.local.get(companyKey))[companyKey];
     if (cached && Date.now() - cached.cachedAt < TTL_MS) {
       steps.push({ text: `${c.source} → "${c.value}" → cached ${cached.company ? cached.company.name : "no match"}` });
-      return cached.company;
+      if (c.kind === "domain" && !cached.company) missedDomains.add(rootDomain(c.value));
+      return vetConflict(c, cached.company);
     }
     let company = await zi.lookupCompany(c); // free search
+    company = vetConflict(c, company);
     // Business kind (agency/investor/media) from free industry-filtered searches.
     if (company?.id && zi.classifyCompany) {
       try {
@@ -355,6 +367,7 @@ async function resolve(profile, settings) {
         steps.push({ text: `Couldn't check ${company.name}'s industry: ${e.message}` });
       }
     }
+    if (c.kind === "domain" && !company) missedDomains.add(rootDomain(c.value));
     await chrome.storage.local.set({ [companyKey]: { company, cachedAt: Date.now() } });
     steps.push({ text: `${c.source} → "${c.value}" → ${company ? `${company.name}${company.matchScore != null ? ` (match ${Math.round(company.matchScore * 100)}%)` : ""}` : "no close ZoomInfo match"}` });
     return company;
