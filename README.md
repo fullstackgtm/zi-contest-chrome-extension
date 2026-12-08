@@ -101,7 +101,8 @@ Once you're connected, **List ZoomInfo tools** shows the live tool list. Tools u
 | --- | --- | --- |
 | `search_companies` (by website or name, pageSize 5) | Name, headcount, revenue, HQ → the size badge | Free |
 | `search_companies` (companyIdList + industryList) | Does this company come back under the agency, VC or media industries? → Agency / Investor / Media kind | Free |
-| `enrich_contacts` (fullName + companyId), on click | Title, management level | 1 |
+| `search_contacts` (fullName) | When no company is found: the author as a person → their employer, if the profile backs it up | Free |
+| `search_contacts` (fullName + companyId), on click | Their job title | Free |
 
 Not used: `search_intent`, `search_scoops`, `enrich_company_signals`,
 `account_research` and the audience tools. Those are candidates for a
@@ -173,6 +174,14 @@ job: name that company's website ("Sentry", mentioned as a developer tool →
 sentry.io). If ZoomInfo has a company on exactly that domain and it's a
 different company from the name match, the badge switches to it. A made-up
 domain finds nothing and the name match stays. Answers are cached per name.
+
+**Person fallback** (`src/people.js`). When nothing in the profile leads to a
+ZoomInfo company, the author's display name ("Stephen Stilwell | GTM
+Engineer" → "Stephen Stilwell") goes to the free `search_contacts`. A match
+counts if the contact's company is named anywhere in the profile, or if
+ZoomInfo has exactly one person by that name, their title shares a role word
+with the bio, and the profile points to no other company. A profile clue for
+a different company (usejog.com) vetoes the match.
 
 Cached results carry a resolver version. They're redone when the logic
 changes or when more profile data turns up than they were built from.

@@ -58,6 +58,20 @@ function sampleClient() {
     async enrichCompany(company) {
       return company; // fixtures already carry industry
     },
+    async searchPeople({ fullName, companyId }) {
+      const people = SAMPLE_PEOPLE.filter((p) => p.name.toLowerCase() === fullName.toLowerCase())
+        .map((p) => {
+          const c = SAMPLE_COMPANIES.find((x) => x.domain === p.domain);
+          return { id: p.name, name: p.name, title: p.title, companyId: c?.id || p.domain, companyName: c?.name || "",
+            provenance: prov("sample.person_search", { fullName }) };
+        })
+        .filter((p) => !companyId || p.companyId === companyId);
+      return { people, total: people.length };
+    },
+    async companyById(id) {
+      const hit = SAMPLE_COMPANIES.find((c) => (c.id || c.domain) === id);
+      return hit ? { ...hit, provenance: prov("sample.company_lookup", { id }) } : null;
+    },
     async lookupPerson(fullName, company) {
       const hit = SAMPLE_PEOPLE.find((p) => p.name.toLowerCase() === fullName.toLowerCase() && p.domain === company.domain);
       return hit ? { ...hit, provenance: prov("sample.person_lookup", { name: fullName, domain: company.domain }) } : null;
@@ -229,6 +243,21 @@ function liveClient(config) {
         for (const k of KIND_INDUSTRIES.slice(0, -1)) if (await inIndustries(k.industries)) { kind = k.kind; break; }
       }
       return { kind, provenance: { source: "ZoomInfo MCP", tool: "search_companies", args: { companyIdList: [id], industryList: all }, at: new Date().toISOString(), credits: 0 } };
+    },
+    // Free contact search: people by full name (optionally at one company),
+    // with job title and current employer. No emails or phones, so no credit.
+    async searchPeople({ fullName, companyId }) {
+      const args = { fullName, pageSize: 5, userIntent: "Find the employer and role of an X.com author for a context badge" };
+      if (companyId) args.companyId = String(companyId);
+      const payload = payloadOf(await call("search_contacts", args));
+      const prov = { source: "ZoomInfo MCP", tool: "search_contacts", args, at: new Date().toISOString(), credits: 0 };
+      return { people: normalizePeople(payload).map((p) => ({ ...p, provenance: prov })), total: totalOf(payload) };
+    },
+    // A company by its ZoomInfo ID, from the free search.
+    async companyById(id) {
+      const args = { companyId: String(id), pageSize: 1, userIntent: "Size an X.com author's employer for a company-context badge" };
+      const c = normalizeCompanies(payloadOf(await call("search_companies", args)))[0];
+      return c ? { ...c, provenance: { source: "ZoomInfo MCP", tool: "search_companies", args, at: new Date().toISOString(), credits: 0 } } : null;
     },
     // enrich_companies costs one credit per record not already under management.
     async enrichCompany(company) {
@@ -462,6 +491,27 @@ export function bestMatch(candidate, companies) {
     if (rivals.length) best.ambiguous = true;
   }
   return best;
+}
+
+// search_contacts rows: { id, attributes: { firstName, lastName, jobTitle, company: { id, name } } }
+export function normalizePeople(payload) {
+  const rows = findRecords(payload, (o) => o?.type === "Contact" || (o?.attributes && "jobTitle" in o.attributes));
+  return rows.map((r) => {
+    const a = { ...r, ...(r.attributes || {}) };
+    return {
+      id: String(r.id ?? a.personId ?? ""),
+      name: [a.firstName, a.lastName].filter(Boolean).join(" "),
+      title: a.jobTitle || "",
+      companyId: a.company?.id != null ? String(a.company.id) : "",
+      companyName: a.company?.name || "",
+      accuracy: a.contactAccuracyScore ?? null,
+    };
+  }).filter((p) => p.name);
+}
+
+function totalOf(payload) {
+  const rec = findRecord(payload, (o) => o?.meta && "totalResults" in o.meta);
+  return rec ? Number(rec.meta.totalResults) : undefined;
 }
 
 export function normalizePerson(payload) {

@@ -121,7 +121,7 @@ function readClientFields() {
 function renderPill() {
   const pill = $("mode-pill");
   if (settings.mode === "live") {
-    pill.textContent = `ZoomInfo live · sizing free · ${settings.budget.used}/${settings.budget.approved} paid`;
+    pill.textContent = "ZoomInfo live · free lookups";
     pill.className = "pill live";
   } else {
     pill.textContent = "Sample data";
@@ -259,7 +259,7 @@ async function renderDetail(handle) {
   ].join("");
 
   const personBtn = c && !r.person
-    ? `<button id="person-btn">${r.personStatus === "not-found" ? "No contact match" : `Look up their role${settings.mode === "live" ? " (1 ZoomInfo credit)" : ""}`}</button>`
+    ? `<button id="person-btn">${r.personStatus === "not-found" ? "No contact match" : `Look up their role${settings.mode === "live" ? " (free)" : ""}`}</button>`
     : "";
 
   el.innerHTML = `

@@ -6,6 +6,7 @@ import { badgeFor } from "./classify.js";
 import { createZoomInfo, normName, ZiError, ZI_MCP_URL } from "./zoominfo.js";
 import * as oauth from "./oauth.js";
 import { llmCandidates } from "./llm.js";
+import { personName, pickPerson } from "./people.js";
 
 const DEFAULTS = {
   mode: "sample", // "sample" | "live"
@@ -21,7 +22,7 @@ const DEFAULTS = {
 const TTL_MS = 7 * 24 * 3600 * 1000;
 const MAX_CANDIDATES_LIVE = 3; // search_companies is free; only the enrich costs
 // Bump when resolution logic changes, so cached "no company" results are redone.
-const RESOLVER_V = 6;
+const RESOLVER_V = 7;
 
 chrome.runtime.onInstalled.addListener(async () => {
   const { settings } = await chrome.storage.local.get("settings");
@@ -359,6 +360,44 @@ async function resolve(profile, settings) {
     return company;
   }
 
+  // Nothing in the profile led to a ZoomInfo company: look the author up as
+  // a person (free contact search) and take their employer, if the profile
+  // backs the match up (people.js).
+  async function findByPerson() {
+    const fullName = personName(profile);
+    if (!fullName || !zi.searchPeople) return false;
+    let people, total;
+    try {
+      ({ people, total } = await zi.searchPeople({ fullName }));
+    } catch (e) {
+      steps.push({ text: `ZoomInfo person search failed: ${e.message}` });
+      return false;
+    }
+    const pick = pickPerson(profile, candidates, people, total);
+    if (pick.reject) {
+      steps.push({ text: `ZoomInfo person search for "${fullName}": ${pick.reject}` });
+      return false;
+    }
+    const p = pick.person;
+    let company = p.companyId ? await zi.companyById(p.companyId) : null;
+    if (!company) {
+      steps.push({ text: `ZoomInfo person search found ${p.name} at ${p.companyName}, but not the company record` });
+      return false;
+    }
+    if (zi.classifyCompany) {
+      try {
+        const k = await zi.classifyCompany(company);
+        if (k) company = { ...company, kind: k.kind };
+      } catch { /* kind is optional */ }
+    }
+    const c = { kind: "person", value: fullName, confidence: pick.confidence, source: "ZoomInfo person search", evidence: pick.reason };
+    steps.push({ text: `${pick.reason} → ${company.name}` });
+    out.person = { name: p.name, title: p.title, provenance: p.provenance };
+    out.personStatus = "found";
+    selectCompany(company, c);
+    return true;
+  }
+
   // A company found by name alone may be the wrong one with that name
   // ("Sentry" → sentry.com, not sentry.io). Ask the model for the company's
   // website and switch only if ZoomInfo has a company on exactly that domain.
@@ -383,7 +422,7 @@ async function resolve(profile, settings) {
     const company = await lookup(dc);
     if (company) {
       steps.push({ text: `Switched from ${out.company.name} (${have || "no domain"}) to ${company.name} (${dc.value}): the name search had picked a different company` });
-      pick(company, dc);
+      selectCompany(company, dc);
     } else {
       steps.push({ text: `On-device AI suggested ${answer.domain}, but ZoomInfo has no company there; keeping the name match` });
     }
@@ -403,12 +442,12 @@ async function resolve(profile, settings) {
         continue;
       }
       if (company.matchAmbiguous) continue;
-      return pick(company, c);
+      return selectCompany(company, c);
     }
-    return fallback ? pick(fallback.company, fallback.c) : false;
+    return fallback ? selectCompany(fallback.company, fallback.c) : false;
   }
 
-  function pick(company, c) {
+  function selectCompany(company, c) {
     out.status = "sized";
     out.company = company;
     out.candidate = c;
@@ -419,6 +458,7 @@ async function resolve(profile, settings) {
   try {
     if (!candidates.some((c) => c.confidence >= 0.6)) await askAi();
     if (!candidates.length) {
+      if (await findByPerson()) return store(out);
       out.status = "anonymous";
       if (TCO.test(`${profile.website} ${profile.bio}`)) steps.push({ text: "Some t.co links couldn't be unwrapped." });
       TCO.lastIndex = 0;
@@ -445,6 +485,11 @@ async function resolve(profile, settings) {
     steps.push({ text: `ZoomInfo error: ${out.error}` });
     return out;
   }
+  try {
+    if (await findByPerson()) return store(out);
+  } catch (e) {
+    steps.push({ text: `ZoomInfo person search failed: ${e.message}` });
+  }
   out.status = "unmatched";
   return store(out);
 }
@@ -468,9 +513,13 @@ async function lookupPerson(handle) {
   if (!r?.company) return { error: "Size the company first." };
   if (r.person) return r;
   const settings = await getSettings();
-  if (!(await spend(settings))) return { ...r, personStatus: "needs-approval" };
   try {
-    r.person = await zoomInfoFor(settings).lookupPerson(r.profile.name || handle, r.company);
+    // Free: the contact search returns title and employer, no credit needed.
+    const zi = zoomInfoFor(settings);
+    const fullName = personName(r.profile) || r.profile.name || handle;
+    const { people } = await zi.searchPeople({ fullName, companyId: r.company.id });
+    const p = people.find((x) => !r.company.id || x.companyId === String(r.company.id)) || null;
+    r.person = p ? { name: p.name, title: p.title, provenance: p.provenance } : null;
     r.personStatus = r.person ? "found" : "not-found";
   } catch (e) {
     r.personStatus = "error";

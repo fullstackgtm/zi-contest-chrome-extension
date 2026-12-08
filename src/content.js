@@ -280,6 +280,7 @@
         el.classList.add(`zic-tier-${r.badge.tier || "unknown"}`, `zic-rel-${r.badge.relevance}`);
         if (r.badge.pastEmployer) el.classList.add("zic-past");
         el.title = `${r.company.name}${r.company.industry ? " · " + r.company.industry : ""}\n` +
+          (r.person?.title ? `${r.person.name || ""}: ${r.person.title}\n` : "") +
           `Source: ${r.company.provenance.source}${r.company.provenance.tool ? " (" + r.company.provenance.tool + ")" : ""}\n` +
           `Matched via: ${r.candidate.source}\nClick for details`;
       } else {
