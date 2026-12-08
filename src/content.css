@@ -50,8 +50,8 @@
 .zic-rel-match::before { opacity: 1; }
 .zic-past::after { content: "★"; font-size: 9px; }
 
-article.zic-faded { opacity: 0.38; transition: opacity 200ms ease; }
-article.zic-faded:hover { opacity: 1; }
+article[data-zic-faded] { opacity: 0.38; transition: opacity 200ms ease; }
+article[data-zic-faded]:hover { opacity: 1; }
 
 @media (prefers-color-scheme: dark) {
   .zic-badge { color: rgb(139, 152, 165); background: rgba(139, 152, 165, 0.12); }

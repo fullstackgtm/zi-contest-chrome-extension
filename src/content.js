@@ -286,7 +286,9 @@
         el.title = r?.error || "Click for details";
       }
       const article = el.closest("article");
-      if (article) article.classList.toggle("zic-faded", !!settings.fadeFar && r?.status === "sized" && r.badge.relevance === "far");
+      // A data attribute, not a class: X re-renders the article on hover and
+      // resets its className, which wiped a class and un-faded the post.
+      if (article) article.toggleAttribute("data-zic-faded", !!settings.fadeFar && r?.status === "sized" && r.badge.relevance === "far");
     }
   }
 
