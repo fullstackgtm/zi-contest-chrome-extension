@@ -20,6 +20,7 @@ const KIND_RULES = [
 ];
 
 export function kindFor(company) {
+  if (company.kind) return company.kind; // from ZoomInfo's own industry filter
   const text = [company.industry, ...(company.subIndustries || []), company.description].filter(Boolean).join(" ");
   for (const r of KIND_RULES) if (r.re.test(text)) return r.kind;
   return "Operator";

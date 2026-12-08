@@ -9,7 +9,34 @@
   const waiting = new Map(); // handle(lower) -> Set<badge element>
   let settings = { fadeFar: false };
 
-  const send = (msg) => new Promise((resolve) => chrome.runtime.sendMessage(msg, (r) => resolve(r)));
+  // After the extension is reloaded or updated, this script keeps running in
+  // already-open tabs but can't reach the extension any more ("Extension
+  // context invalidated"). Then it stops quietly; refreshing the tab loads
+  // the new version.
+  let dead = false;
+  const observers = [];
+  function shutdown() {
+    if (dead) return;
+    dead = true;
+    for (const o of observers) o.disconnect();
+    console.debug("[zic] extension was reloaded; refresh this tab to get badges again.");
+  }
+  const send = (msg) => new Promise((resolve) => {
+    if (dead || !chrome.runtime?.id) {
+      shutdown();
+      return resolve(null);
+    }
+    try {
+      chrome.runtime.sendMessage(msg, (r) => {
+        // Reading lastError marks it handled (e.g. worker restarting).
+        if (chrome.runtime.lastError) return resolve(null);
+        resolve(r);
+      });
+    } catch {
+      shutdown();
+      resolve(null);
+    }
+  });
   const lower = (h) => h.replace(/^@/, "").toLowerCase();
 
   // ------------------------------------------------------------ reading X
@@ -56,7 +83,9 @@
     profiles.set(key, merged);
     const r = results.get(key);
     // Re-resolve when we learned something new (a bio after only a name).
-    if (p.complete && (!r || (!prev.complete && r.status !== "sized"))) size(merged, { force: !!r });
+    // Authors without a result yet are sized when their badge scrolls into
+    // view; the page hook reports whole timelines, most never seen.
+    if (p.complete && r && !prev.complete && r.status !== "sized" && r.status !== "pending") size(merged, { force: true });
   }
 
   // ------------------------------------------------------------ X GraphQL
@@ -76,14 +105,40 @@
 
   async function findQueryId() {
     if (queryId) return queryId;
-    const srcs = [...document.querySelectorAll("script[src]")].map((s) => s.src).filter((s) => /\/main\.[\w]+\.js/.test(s));
-    for (const src of srcs) {
-      const js = await (await fetch(src)).text();
-      const m = /queryId:"([^"]+)",operationName:"UserByScreenName"/.exec(js);
+    // X already called it on this page (hover card, profile visit)?
+    for (const e of performance.getEntriesByType("resource")) {
+      const m = /\/i\/api\/graphql\/([\w-]+)\/UserByScreenName\?/.exec(e.name);
+      if (m) return (queryId = m[1]);
+    }
+    // Otherwise search X's scripts. X has moved bundles before (main.*.js →
+    // x-web assets), so look at every script it loaded, not one file name.
+    const srcs = [...new Set([
+      ...[...document.querySelectorAll("script[src]")].map((s) => s.src),
+      ...performance.getEntriesByType("resource").map((e) => e.name),
+    ])].filter((s) => /^https:\/\/abs\.twimg\.com\/.*\.js(\?|$)/.test(s));
+    for (const src of srcs.slice(0, 60)) {
+      const js = await (await fetch(src)).text().catch(() => "");
+      const m = /queryId:\s*"([^"]+)",\s*operationName:\s*"UserByScreenName"/.exec(js) ||
+        /"([\w-]{20,})",\s*"UserByScreenName"/.exec(js);
       if (m) return (queryId = m[1]);
     }
     throw new Error("UserByScreenName query id not found");
   }
+
+  // The page hook (page-hook.js) reports profiles from X's own API responses,
+  // and how X calls UserByScreenName when it does.
+  window.addEventListener("message", (e) => {
+    if (dead || e.source !== window || e.data?.source !== "zic-page") return;
+    if (e.data.kind === "query" && e.data.op === "UserByScreenName") {
+      queryId = e.data.queryId;
+      try {
+        if (e.data.features) features = { ...features, ...JSON.parse(e.data.features) };
+      } catch { /* keep ours */ }
+      graphqlBroken = false;
+    } else if (e.data.kind === "users") {
+      for (const u of e.data.users) remember(u);
+    }
+  });
 
   async function fetchProfile(handle) {
     const id = await findQueryId();
@@ -108,13 +163,16 @@
       const u = (await res.json())?.data?.user?.result;
       if (!u) return null;
       const legacy = u.legacy || {};
+      const label = u.affiliates_highlighted_label?.label;
       return {
         handle,
         name: u.core?.name || legacy.name,
         bio: u.profile_bio?.description || legacy.description || "",
         website: legacy.entities?.url?.urls?.[0]?.expanded_url || u.website?.url || "",
-        affiliation: u.affiliates_highlighted_label?.label?.description
-          ? { name: u.affiliates_highlighted_label.label.description } : undefined,
+        location: u.location?.location || legacy.location || "",
+        verifiedType: u.verification?.verified_type || legacy.verified_type || "",
+        affiliation: label?.description
+          ? { name: label.description, handle: /(?:x|twitter)\.com\/([A-Za-z0-9_]{1,15})/.exec(label.url?.url || "")?.[1] } : undefined,
         complete: true,
       };
     }
@@ -143,12 +201,40 @@
 
   // ------------------------------------------------------------ badges
 
+  // Accounts the profile points at: "@getsentry" in a bio, or the affiliation
+  // badge's account. Their website is usually the employer's real domain.
+  function linkedHandles(profile) {
+    const hs = [...(profile.bio || "").matchAll(/@([A-Za-z0-9_]{2,15})/g)].map((m) => m[1]);
+    if (profile.affiliation?.handle) hs.unshift(profile.affiliation.handle);
+    return [...new Set(hs.map(lower))].filter((h) => h !== lower(profile.handle)).slice(0, 3);
+  }
+
+  async function withLinked(profile) {
+    const linked = {};
+    for (const h of linkedHandles(profile)) {
+      let p = profiles.get(h);
+      if (!p?.complete && !graphqlBroken) {
+        try {
+          p = await fetchProfile(h);
+          if (p) profiles.set(h, { ...profiles.get(h), ...p });
+        } catch {
+          // Lookups unavailable; use what we have.
+        }
+      }
+      if (p) linked[h] = { name: p.name, website: p.website, verifiedType: p.verifiedType, bio: (p.bio || "").slice(0, 160) };
+    }
+    return Object.keys(linked).length ? { ...profile, linked } : profile;
+  }
+
   async function size(profile, opts = {}) {
     const key = lower(profile.handle);
     if (!opts.force && results.get(key)?.status === "pending") return;
     results.set(key, { status: "pending" });
     paint(key);
+    profile = await withLinked(profile);
+    if (dead) return;
     const r = await send({ type: "size", profile, force: opts.force });
+    if (dead) return;
     results.set(key, r || { status: "error", error: "no response" });
     paint(key);
   }
@@ -169,11 +255,25 @@
     }
   }
 
+  // "Functional Software, Inc." -> "Functional Software"; CSS truncates the rest.
+  function shortName(n) {
+    return String(n).replace(/,?\s+(inc|llc|ltd|limited|corp|corporation|gmbh|plc|co|s\.?a|ag|bv|pty)\.?$/i, "").trim();
+  }
+
   function paint(key) {
     const r = results.get(key);
     for (const el of waiting.get(key) || []) {
       if (!el.isConnected) continue;
-      el.textContent = badgeText(r);
+      el.textContent = "";
+      if (r?.status === "sized" && r.company?.name) {
+        // Company name first, then size: "Raindrop · Startup · 20".
+        const name = document.createElement("span");
+        name.className = "zic-name";
+        name.textContent = shortName(r.company.name);
+        el.append(name, document.createTextNode(` · ${badgeText(r)}`));
+      } else {
+        el.textContent = badgeText(r);
+      }
       el.className = "zic-badge";
       el.classList.add(`zic-${r?.status || "idle"}`);
       if (r?.status === "sized") {
@@ -186,7 +286,9 @@
         el.title = r?.error || "Click for details";
       }
       const article = el.closest("article");
-      if (article) article.classList.toggle("zic-faded", !!settings.fadeFar && r?.status === "sized" && r.badge.relevance === "far");
+      // A data attribute, not a class: X re-renders the article on hover and
+      // resets its className, which wiped a class and un-faded the post.
+      if (article) article.toggleAttribute("data-zic-faded", !!settings.fadeFar && r?.status === "sized" && r.badge.relevance === "far");
     }
   }
 
@@ -222,10 +324,19 @@
       if (!key || results.has(key)) continue;
       const p = profiles.get(key);
       if (p?.complete) size(p);
-      else if (!graphqlBroken) {
-        fetchQueue.push(p.handle);
-        drainQueue();
-      } else size(p);
+      else {
+        // Timeline data usually arrives before the post renders; if not, wait
+        // briefly for the page hook, then fetch, then go with what we have.
+        setTimeout(() => {
+          const q = profiles.get(key);
+          if (results.has(key)) return;
+          if (q?.complete) size(q);
+          else if (!graphqlBroken) {
+            fetchQueue.push(q.handle);
+            drainQueue();
+          } else size(q);
+        }, 1200);
+      }
     }
   }, { rootMargin: "200px" });
 
@@ -244,16 +355,20 @@
   }
 
   let scheduled = false;
-  new MutationObserver(() => {
+  const mutations = new MutationObserver(() => {
+    if (dead) return;
     if (scheduled) return;
     scheduled = true;
     requestAnimationFrame(() => {
       scheduled = false;
       scan();
     });
-  }).observe(document.body, { childList: true, subtree: true });
+  });
+  mutations.observe(document.body, { childList: true, subtree: true });
+  observers.push(mutations, viewport);
 
   chrome.storage.onChanged.addListener((changes) => {
+    if (dead) return;
     if (changes.settings) {
       const prev = settings;
       settings = changes.settings.newValue || settings;

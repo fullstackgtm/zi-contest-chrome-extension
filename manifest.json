@@ -3,17 +3,60 @@
   "name": "X Company Context (ZoomInfo)",
   "version": "0.1.0",
   "description": "Badges every X author with their company's size and kind from ZoomInfo, so you can tell whose advice fits your stage.",
-  "permissions": ["storage", "sidePanel"],
-  "host_permissions": ["https://mcp.zoominfo.com/*"],
-  "background": { "service_worker": "src/background.js", "type": "module" },
-  "side_panel": { "default_path": "sidepanel/panel.html" },
-  "action": { "default_title": "X Company Context", "default_icon": { "128": "icons/icon128.png" } },
-  "icons": { "128": "icons/icon128.png" },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAq69tD5LJ+6frxXzxI3+pjo4jgnh+A8T+zJYKunp0FhKTP3LQQk7zy9J9P9PBGdlYXHxBYy8fss8QQ/MEs90sVSjfzSDg+pLbIbn3iOLJ67y7fjcuRYJRQes2UHy77vX976U86yA1IpRx8zN/B6uXOklG6iRDn45iuKQWuG5fvTbvx/ZaNhiRPL7VqrtFMxl1Qw5yCJksF5uo28Eozn2V9XVAmvSjQXKwFsfdgvZKV7hGnQjBsmJhNJ9lxbuibbEVZNZ5GFPpn9bu7uAvcCl46nybqvDb0bo8NBTyp6W/pxcso078wxtMa6UwPHEHMGyonrPKnYHaimmFMUFeBYYDwwIDAQAB",
+  "permissions": [
+    "storage",
+    "sidePanel",
+    "identity",
+    "declarativeNetRequestWithHostAccess",
+    "offscreen"
+  ],
+  "host_permissions": [
+    "https://mcp.zoominfo.com/*",
+    "https://okta-login.zoominfo.com/*",
+    "https://t.co/*"
+  ],
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/panel.html"
+  },
+  "action": {
+    "default_title": "X Company Context",
+    "default_icon": {
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "128": "icons/icon128.png"
+  },
   "content_scripts": [
     {
-      "matches": ["https://x.com/*", "https://twitter.com/*", "http://localhost/demo/*", "http://127.0.0.1/demo/*"],
-      "js": ["src/content.js"],
-      "css": ["src/content.css"],
+      "matches": [
+        "https://x.com/*",
+        "https://twitter.com/*"
+      ],
+      "js": [
+        "src/page-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://x.com/*",
+        "https://twitter.com/*",
+        "http://localhost/demo/*",
+        "http://127.0.0.1/demo/*"
+      ],
+      "js": [
+        "src/content.js"
+      ],
+      "css": [
+        "src/content.css"
+      ],
       "run_at": "document_idle"
     }
   ]
