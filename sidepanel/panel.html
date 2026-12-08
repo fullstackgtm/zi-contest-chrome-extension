@@ -15,8 +15,22 @@
     <span id="mode-pill" class="pill"></span>
   </header>
 
+  <section id="account" class="card">
+    <div class="account-head">
+      <div>
+        <h2>ZoomInfo account</h2>
+        <p id="auth-state" class="hint">Checking…</p>
+      </div>
+      <div class="row tight">
+        <button id="signin">Sign in with ZoomInfo</button>
+        <button id="signout" class="ghost" hidden>Sign out</button>
+      </div>
+    </div>
+    <p id="auth-error" class="err" hidden></p>
+  </section>
+
   <div id="approval" class="banner" hidden>
-    <p><strong>Live lookup budget used up.</strong> <span id="approval-text"></span></p>
+    <p><strong>Paid lookup budget used up.</strong> <span id="approval-text"></span></p>
     <div class="row">
       <button data-extra="10">Allow 10 more</button>
       <button data-extra="50">Allow 50 more</button>
@@ -51,18 +65,36 @@
     <label>Data source
       <select id="mode">
         <option value="sample">Sample data (no credits)</option>
-        <option value="live">ZoomInfo MCP (live, uses credits)</option>
+        <option value="live">ZoomInfo MCP (live; sizing is free)</option>
       </select>
     </label>
     <div id="live-fields">
-      <label>MCP endpoint <input id="mcp-url" placeholder="https://mcp.zoominfo.com/mcp" /></label>
-      <label>Access token <input id="token" type="password" autocomplete="off" placeholder="Bearer token from your ZoomInfo MCP sign-in" /></label>
-      <button id="discover">List ZoomInfo tools</button>
+      <button id="discover" class="ghost">List ZoomInfo tools</button>
       <div id="tool-pickers" hidden>
         <label>Company lookup tool <select id="tool-company"></select></label>
         <label>Contact lookup tool <select id="tool-person"></select></label>
       </div>
       <ul id="tool-list" class="tools"></ul>
+    </div>
+    <details class="adv">
+      <summary>Advanced: endpoint, OAuth client, pasted token</summary>
+      <label>MCP endpoint <input id="mcp-url" placeholder="https://mcp.zoominfo.com/mcp" /></label>
+      <label>Redirect URI <span class="hint">(give this to ZoomInfo when they approve the client)</span>
+        <input id="redirect-uri" readonly />
+      </label>
+      <label>OAuth client name <input id="client-name" placeholder="X Company Context" /></label>
+      <label>OAuth client ID <span class="hint">(if ZoomInfo issued one; skips registration)</span>
+        <input id="client-id" autocomplete="off" />
+      </label>
+      <label>OAuth client secret <input id="client-secret" type="password" autocomplete="off" /></label>
+      <label>Access token <span class="hint">(fallback: used only when not signed in)</span>
+        <input id="token" type="password" autocomplete="off" placeholder="Bearer token for mcp.zoominfo.com" />
+      </label>
+    </details>
+    <div class="ai-box">
+      <label class="toggle"><input type="checkbox" id="ai-match" /> On-device AI matching</label>
+      <p class="hint" id="ai-state">Checking…</p>
+      <button id="ai-download" class="ghost" hidden>Download Chrome's on-device model</button>
     </div>
     <label>My past employers <span class="hint">(one per line; their people get a ★)</span>
       <textarea id="past" rows="3" placeholder="Globex&#10;initech.com"></textarea>

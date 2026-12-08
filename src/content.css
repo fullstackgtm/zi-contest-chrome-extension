@@ -27,6 +27,12 @@
   background: currentColor;
   opacity: 0.55;
 }
+.zic-name {
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 650;
+}
 .zic-badge:hover { background: rgba(83, 100, 113, 0.16); }
 .zic-idle, .zic-pending { opacity: 0.55; }
 .zic-anonymous, .zic-unmatched { opacity: 0.6; font-style: italic; }

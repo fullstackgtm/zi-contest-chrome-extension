@@ -11,18 +11,117 @@ async function loadSettings() {
   $("mode").value = settings.mode;
   $("mcp-url").value = settings.mcpUrl || "";
   $("token").value = settings.token || "";
+  $("client-name").value = settings.oauthClient?.name || "";
+  $("client-id").value = settings.oauthClient?.id || "";
+  $("client-secret").value = settings.oauthClient?.secret || "";
   $("past").value = (settings.me.pastEmployers || []).join("\n");
   $("me-kind").value = settings.me.kind || "Operator";
   $("fade-far").checked = !!settings.fadeFar;
   $("live-fields").hidden = settings.mode !== "live";
   renderTiers();
   renderPill();
+  await renderAuth();
+  await renderAi();
+}
+
+// ------------------------------------------------------------ on-device AI
+
+const AI_TEXT = {
+  available: "Ready. Reads bios the rules can't parse, on this device (Gemini Nano). Nothing leaves your machine.",
+  downloadable: "Chrome's on-device model isn't downloaded yet (a one-time download of a few GB).",
+  downloading: "Chrome is downloading the on-device model…",
+  unavailable: "Chrome says its on-device model isn't available here. chrome://on-device-internals shows why. Rule-based matching still works.",
+  unsupported: "This Chrome has no built-in AI (needs Chrome 138+). Rule-based matching still works.",
+};
+
+async function renderAi() {
+  const a = await send({ type: "ai:status" });
+  $("ai-match").checked = a.enabled !== false;
+  $("ai-state").textContent = AI_TEXT[a.availability] || a.availability;
+  $("ai-download").hidden = a.availability !== "downloadable";
+}
+
+$("ai-match").addEventListener("change", async () => {
+  settings = await send({ type: "settings:set", patch: { aiMatch: $("ai-match").checked } });
+});
+
+// The model download has to start from a click, so it happens here, not in the worker.
+$("ai-download").addEventListener("click", async () => {
+  const btn = $("ai-download");
+  btn.disabled = true;
+  try {
+    const lm = await LanguageModel.create({
+      expectedInputs: [{ type: "text", languages: ["en"] }],
+      expectedOutputs: [{ type: "text", languages: ["en"] }],
+      monitor(m) {
+        m.addEventListener("downloadprogress", (e) => {
+          $("ai-state").textContent = `Downloading Chrome's on-device model… ${Math.round(e.loaded * 100)}%`;
+        });
+      },
+    });
+    lm.destroy();
+  } catch (e) {
+    $("ai-state").textContent = `Download failed: ${e.message}`;
+  }
+  btn.disabled = false;
+  await renderAi();
+});
+
+// ------------------------------------------------------------ ZoomInfo account
+
+async function renderAuth() {
+  const a = await send({ type: "auth:status" });
+  $("redirect-uri").value = a.redirectUri || "";
+  $("client-id").placeholder = a.clientSource === "config.local.json" ? "Using config.local.json" : "";
+  $("signin").hidden = a.signedIn;
+  $("signout").hidden = !a.signedIn;
+  const u = a.user || {};
+  const who = u.login || u.email || u.name;
+  $("auth-state").textContent = a.signedIn
+    ? `Signed in${who ? ` as ${who}` : ""}. Company sizing uses free ZoomInfo searches; only role lookups use credits.`
+    : a.pastedToken
+      ? "Not signed in. Using the access token pasted in Settings."
+      : settings.mode === "live"
+        ? "Not signed in. Live lookups need your ZoomInfo sign-in."
+        : "Not signed in. Badges use sample data until you sign in.";
+}
+
+$("signin").addEventListener("click", async () => {
+  // Save client overrides first so the worker registers with them.
+  settings = await send({ type: "settings:set", patch: { mcpUrl: $("mcp-url").value.trim(), oauthClient: readClientFields() } });
+  $("signin").disabled = true;
+  $("signin").textContent = "Waiting for ZoomInfo…";
+  $("auth-error").hidden = true;
+  const r = await send({ type: "auth:signin" });
+  $("signin").disabled = false;
+  $("signin").textContent = "Sign in with ZoomInfo";
+  if (r?.error) {
+    $("auth-error").textContent = r.error;
+    $("auth-error").hidden = r.kind === "cancelled";
+    if (r.kind === "vendor") {
+      $("settings").open = true;
+      document.querySelector("details.adv").open = true;
+      $("client-id").focus();
+    }
+  }
+  settings = await send({ type: "settings:get" });
+  await loadSettings();
+});
+
+$("signout").addEventListener("click", async () => {
+  await send({ type: "auth:signout" });
+  $("auth-error").hidden = true;
+  await renderAuth();
+});
+
+function readClientFields() {
+  return { name: $("client-name").value.trim(), id: $("client-id").value.trim(), secret: $("client-secret").value.trim() };
 }
 
 function renderPill() {
   const pill = $("mode-pill");
   if (settings.mode === "live") {
-    pill.textContent = `ZoomInfo live · ${settings.budget.used}/${settings.budget.approved} lookups`;
+    pill.textContent = `ZoomInfo live · sizing free · ${settings.budget.used}/${settings.budget.approved} paid`;
     pill.className = "pill live";
   } else {
     pill.textContent = "Sample data";
@@ -30,7 +129,7 @@ function renderPill() {
   }
   const out = settings.mode === "live" && settings.budget.used >= settings.budget.approved;
   $("approval").hidden = !out;
-  $("approval-text").textContent = `${settings.budget.used} live ZoomInfo calls made. Approve more to keep sizing authors.`;
+  $("approval-text").textContent = `${settings.budget.used} paid role lookups made. Company badges keep working (they use free searches); approve more to look up roles.`;
 }
 
 function renderTiers() {
@@ -71,6 +170,7 @@ $("save").addEventListener("click", async () => {
       mode: $("mode").value,
       mcpUrl: $("mcp-url").value.trim(),
       token: $("token").value.trim(),
+      oauthClient: readClientFields(),
       tools: { company: $("tool-company").value || "", person: $("tool-person").value || "" },
       me: { ...settings.me, pastEmployers: $("past").value.split("\n").map((s) => s.trim()).filter(Boolean) },
     },
@@ -87,7 +187,7 @@ $("clear").addEventListener("click", async () => {
 
 $("discover").addEventListener("click", async () => {
   // Save first so the worker uses the token just typed.
-  settings = await send({ type: "settings:set", patch: { mode: "live", mcpUrl: $("mcp-url").value.trim(), token: $("token").value.trim() } });
+  settings = await send({ type: "settings:set", patch: { mcpUrl: $("mcp-url").value.trim(), token: $("token").value.trim() } });
   $("tool-list").innerHTML = `<li class="hint">Connecting…</li>`;
   const tools = await send({ type: "tools:list" });
   if (!Array.isArray(tools)) {
@@ -159,7 +259,7 @@ async function renderDetail(handle) {
   ].join("");
 
   const personBtn = c && !r.person
-    ? `<button id="person-btn">${r.personStatus === "not-found" ? "No contact match" : `Look up their role${settings.mode === "live" ? " (1 ZoomInfo call)" : ""}`}</button>`
+    ? `<button id="person-btn">${r.personStatus === "not-found" ? "No contact match" : `Look up their role${settings.mode === "live" ? " (1 ZoomInfo credit)" : ""}`}</button>`
     : "";
 
   el.innerHTML = `
@@ -225,6 +325,7 @@ chrome.storage.local.onChanged.addListener(async (ch) => {
     settings = ch.settings.newValue;
     renderPill();
   }
+  if (ch.auth) renderAuth();
   if (ch.recent) renderRecent();
   const { focus } = await chrome.storage.session.get("focus");
   if (focus && ch[`p:${focus.toLowerCase()}`]) renderDetail(focus);

@@ -81,3 +81,14 @@ button.ghost { background: transparent; color: var(--ink); border-color: var(--l
 summary { cursor: pointer; font-weight: 600; }
 .tools { font-size: 11px; padding-left: 16px; max-height: 180px; overflow: auto; }
 .err { color: var(--zi); }
+
+.account-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.account-head .hint { margin: 0; }
+.row.tight { margin-top: 0; }
+.err { color: var(--zi); font-size: 12px; margin: 8px 0 0; }
+details.adv { margin-top: 10px; }
+details.adv summary { font-size: 12px; color: var(--muted); cursor: pointer; }
+input[readonly] { color: var(--muted); }
+button:disabled { opacity: 0.6; cursor: default; }
+.ai-box { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.ai-box .hint { margin: 4px 0 6px; }
