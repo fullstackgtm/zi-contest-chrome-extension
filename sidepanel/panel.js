@@ -208,10 +208,14 @@ async function getResult(handle) {
   return (await chrome.storage.local.get(key))[key];
 }
 
-function badgeHtml(r) {
+function badgeHtml(r, { short = false } = {}) {
   if (r?.status !== "sized") return `<span class="badge muted">${esc({ anonymous: "no company", unmatched: "not found", "needs-approval": "approve lookups", error: "error" }[r?.status] || "…")}</span>`;
   const b = r.badge;
-  return `<span class="badge tier-${b.tier} rel-${b.relevance}">${esc(b.tierLabel)} · ${esc(b.employeesLabel)}${b.kind !== "Operator" ? " · " + esc(b.kind) : ""}${b.pastEmployer ? " ★" : ""}</span>`;
+  // In the list the chip color already says the stage: show headcount and kind only.
+  const text = short
+    ? `${esc(b.employeesLabel)}${b.kind !== "Operator" ? " · " + esc(b.kind) : ""}`
+    : `${esc(b.tierLabel)} · ${esc(b.employeesLabel)}${b.kind !== "Operator" ? " · " + esc(b.kind) : ""}`;
+  return `<span class="badge tier-${b.tier} rel-${b.relevance}" title="${esc(b.tierLabel)}">${text}${b.pastEmployer ? " ★" : ""}</span>`;
 }
 
 const REL_TEXT = {
@@ -290,6 +294,10 @@ async function renderDetail(handle) {
 
 // ------------------------------------------------------------ recent + mix
 
+// Filter and expansion survive re-renders (new authors arrive while you read).
+const recentView = { filter: "all", expanded: false };
+const COLLAPSED_ROWS = 8;
+
 async function renderRecent() {
   const { recent = [] } = await chrome.storage.local.get("recent");
   const keys = recent.map((h) => `p:${h.toLowerCase()}`);
@@ -297,20 +305,49 @@ async function renderRecent() {
   const items = keys.map((k) => store[k]).filter(Boolean);
   $("recent-empty").hidden = items.length > 0;
   $("recent-count").textContent = items.length ? `(${items.length})` : "";
-  $("recent").innerHTML = items.map((r) => `<li data-handle="${esc(r.handle)}">
-      <span class="who">${esc(r.profile.name || r.handle)} <span class="hint">@${esc(r.handle)}</span></span>
-      <span class="co">${esc(r.company?.name || "")}</span>${badgeHtml(r)}</li>`).join("");
 
   // Mix bar: whose voices you've been reading, by stage.
-  const counts = Object.fromEntries(TIERS.map((t) => [t.id, 0]));
-  let unknown = 0;
-  for (const r of items) r.badge?.tier ? counts[r.badge.tier]++ : unknown++;
+  const groupOf = (r) => r.badge?.tier || "unknown";
+  const counts = Object.fromEntries([...TIERS.map((t) => [t.id, 0]), ["unknown", 0]]);
+  for (const r of items) counts[groupOf(r)]++;
   const total = items.length || 1;
   $("mix").innerHTML = items.length
-    ? `<div class="bar">${TIERS.map((t) => counts[t.id] ? `<span class="seg tier-${t.id}" style="flex:${counts[t.id]}" title="${t.label}: ${counts[t.id]}"></span>` : "").join("")}${unknown ? `<span class="seg unk" style="flex:${unknown}" title="Unknown: ${unknown}"></span>` : ""}</div>
-       <p class="hint">${TIERS.filter((t) => counts[t.id]).map((t) => `${Math.round((counts[t.id] / total) * 100)}% ${t.label.toLowerCase()}`).join(" · ")}${unknown ? ` · ${Math.round((unknown / total) * 100)}% unknown` : ""}</p>`
+    ? `<div class="bar">${TIERS.map((t) => counts[t.id] ? `<span class="seg tier-${t.id}" style="flex:${counts[t.id]}" title="${t.label}: ${counts[t.id]} (${Math.round((counts[t.id] / total) * 100)}%)"></span>` : "").join("")}${counts.unknown ? `<span class="seg unk" style="flex:${counts.unknown}" title="Unknown: ${counts.unknown}"></span>` : ""}</div>`
     : "";
+
+  // Filter chips double as the legend: stage, count, share.
+  if (recentView.filter !== "all" && !counts[recentView.filter]) recentView.filter = "all";
+  const chip = (id, label, n, cls = "") =>
+    `<button class="chip ${cls}${recentView.filter === id ? " on" : ""}" data-filter="${id}" aria-pressed="${recentView.filter === id}">` +
+    `${cls ? '<i class="dot"></i>' : ""}${esc(label)} <b>${n}</b></button>`;
+  $("filters").innerHTML = items.length
+    ? chip("all", "All", items.length) +
+      TIERS.filter((t) => counts[t.id]).map((t) => chip(t.id, t.label, counts[t.id], `tier-${t.id}`)).join("") +
+      (counts.unknown ? chip("unknown", "Unknown", counts.unknown, "unk") : "")
+    : "";
+
+  const shown = items.filter((r) => recentView.filter === "all" || groupOf(r) === recentView.filter);
+  const visible = recentView.expanded ? shown : shown.slice(0, COLLAPSED_ROWS);
+  $("recent").classList.toggle("expanded", recentView.expanded);
+  $("recent").innerHTML = visible.map((r) => `<li data-handle="${esc(r.handle)}" title="@${esc(r.handle)}">
+      <span class="who">${esc(r.profile.name || r.handle)}</span>
+      <span class="co">${esc(r.company?.name || "")}</span>${badgeHtml(r, { short: true })}</li>`).join("");
+  const more = $("recent-more");
+  more.hidden = shown.length <= COLLAPSED_ROWS;
+  more.textContent = recentView.expanded ? "Show fewer" : `Show all ${shown.length}`;
 }
+
+$("filters").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-filter]");
+  if (!b) return;
+  recentView.filter = b.dataset.filter;
+  recentView.expanded = false;
+  renderRecent();
+});
+$("recent-more").addEventListener("click", () => {
+  recentView.expanded = !recentView.expanded;
+  renderRecent();
+});
 
 $("recent").addEventListener("click", (e) => {
   const li = e.target.closest("[data-handle]");
