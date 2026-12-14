@@ -17,11 +17,11 @@
 // error kind.
 
 export const MCP_RESOURCE = "https://mcp.zoominfo.com/mcp";
-export const DEFAULT_CLIENT_NAME = "X Company Context";
+export const DEFAULT_CLIENT_NAME = "LinkedX";
 const WANTED_SCOPES = ["openid", "profile", "email", "offline_access", "zi_mcp", "api:data:mcp"];
 
 export class AuthError extends Error {
-  /** @param {"discovery"|"vendor"|"register"|"cancelled"|"state"|"denied"|"token"|"refresh"|"signed-out"} kind */
+  /** @param {"discovery"|"vendor"|"register"|"cancelled"|"state"|"denied"|"token"|"refresh"|"network"|"rate"|"signed-out"} kind */
   constructor(kind, message) {
     super(message);
     this.kind = kind;
@@ -29,7 +29,7 @@ export class AuthError extends Error {
 }
 
 async function getJson(fetchFn, url) {
-  const res = await fetchFn(url, { headers: { Accept: "application/json" } });
+  const res = await fetchFn(url, { signal: AbortSignal.timeout(8000), headers: { Accept: "application/json" } });
   if (!res.ok) throw new AuthError("discovery", `GET ${url} → HTTP ${res.status}`);
   return res.json();
 }
@@ -88,6 +88,7 @@ export async function registerClient(fetchFn, meta, { redirectUri, clientName = 
   const method = meta.authMethods.includes("none") ? "none" : meta.authMethods.includes("client_secret_post") ? "client_secret_post" : "client_secret_basic";
   const res = await fetchFn(meta.registrationEndpoint, {
     method: "POST",
+    signal: AbortSignal.timeout(15000),
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
       client_name: clientName,
@@ -102,7 +103,7 @@ export async function registerClient(fetchFn, meta, { redirectUri, clientName = 
   if (!res.ok || !body.client_id) {
     const desc = body.error_description || body.error || `HTTP ${res.status}`;
     if (/approved vendor/i.test(desc)) {
-      throw new AuthError("vendor", `ZoomInfo only registers approved MCP clients, and "${clientName}" isn't one yet. Ask ZoomInfo to approve it, or paste a client ID they issued in Settings → Advanced. (${desc})`);
+      throw new AuthError("vendor", "ZoomInfo requires an approved client. Enter your issued client ID in Settings → Advanced connection settings, then try again.");
     }
     throw new AuthError("register", `Client registration failed: ${desc}`);
   }
@@ -201,9 +202,13 @@ async function tokenRequest(fetchFn, meta, client, params) {
     body.set("client_id", client.clientId);
     if (client.clientSecret) body.set("client_secret", client.clientSecret);
   }
-  const res = await fetchFn(meta.tokenEndpoint, { method: "POST", headers, body: body.toString() });
+  const res = await fetchFn(meta.tokenEndpoint, { method: "POST", headers, body: body.toString(), signal: AbortSignal.timeout(20000) });
   const json = await res.json().catch(() => ({}));
   if (!res.ok || !json.access_token) {
+    if (res.status === 429) throw new AuthError("rate", "ZoomInfo is busy. Wait a moment and try again.");
+    if (res.status === 408 || res.status >= 500 || res.ok || ["temporarily_unavailable", "server_error"].includes(json.error)) {
+      throw new AuthError("network", "ZoomInfo couldn’t complete the connection. Try again in a moment.");
+    }
     const d = json.error_description || json.error || `HTTP ${res.status}`;
     throw new AuthError(params.grant_type === "refresh_token" ? "refresh" : "token", `Token request failed: ${d}`);
   }
@@ -241,6 +246,7 @@ export async function revoke(fetchFn, meta, client, token) {
   if (client.clientSecret) body.set("client_secret", client.clientSecret);
   await fetchFn(meta.revocationEndpoint, {
     method: "POST",
+    signal: AbortSignal.timeout(4000),
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: body.toString(),
   }).catch(() => {});

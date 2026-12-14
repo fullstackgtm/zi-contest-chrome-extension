@@ -8,12 +8,14 @@
 // Each result carries `provenance` so the UI can say which tool returned which
 // fact and when.
 
-import { SAMPLE_COMPANIES, SAMPLE_PEOPLE } from "../data/sample.js";
+import { leaders, signalRows, toolCredits } from "./research.js";
+import { sampleClient } from "./sample.js";
+import { hostOf } from "./resolve.js";
 
 export const ZI_MCP_URL = "https://mcp.zoominfo.com/mcp";
 const PROTOCOL_VERSION = "2025-06-18";
 const MIN_GAP_MS = 220; // under ZoomInfo's 5 requests a second
-const MAX_429_RETRIES = 4;
+const MAX_RETRY_WAIT_MS = 2000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ZoomInfo industry IDs (from its `lookup` tool) behind each business kind.
@@ -33,52 +35,6 @@ export function createZoomInfo(config) {
   return config.mode === "live" ? liveClient(config) : sampleClient();
 }
 
-// ---------------------------------------------------------------- sample
-
-function sampleClient() {
-  const prov = (tool, args) => ({ source: "Sample data (not ZoomInfo)", tool, args, at: new Date().toISOString() });
-  return {
-    mode: "sample",
-    costsCredits: false,
-    async listTools() {
-      return [
-        { name: "sample.company_lookup", description: "Fixture lookup by domain or name" },
-        { name: "sample.person_lookup", description: "Fixture lookup by name and company" },
-      ];
-    },
-    async lookupCompany(candidate) {
-      const v = candidate.value.toLowerCase();
-      const hit = SAMPLE_COMPANIES.find((c) =>
-        candidate.kind === "domain"
-          ? c.domain === v
-          : c.name.toLowerCase() === v || c.aliases?.includes(v) || c.domain.split(".")[0] === v,
-      );
-      return hit ? { ...hit, provenance: prov("sample.company_lookup", { [candidate.kind]: candidate.value }) } : null;
-    },
-    async enrichCompany(company) {
-      return company; // fixtures already carry industry
-    },
-    async searchPeople({ fullName, companyId }) {
-      const people = SAMPLE_PEOPLE.filter((p) => p.name.toLowerCase() === fullName.toLowerCase())
-        .map((p) => {
-          const c = SAMPLE_COMPANIES.find((x) => x.domain === p.domain);
-          return { id: p.name, name: p.name, title: p.title, companyId: c?.id || p.domain, companyName: c?.name || "",
-            provenance: prov("sample.person_search", { fullName }) };
-        })
-        .filter((p) => !companyId || p.companyId === companyId);
-      return { people, total: people.length };
-    },
-    async companyById(id) {
-      const hit = SAMPLE_COMPANIES.find((c) => (c.id || c.domain) === id);
-      return hit ? { ...hit, provenance: prov("sample.company_lookup", { id }) } : null;
-    },
-    async lookupPerson(fullName, company) {
-      const hit = SAMPLE_PEOPLE.find((p) => p.name.toLowerCase() === fullName.toLowerCase() && p.domain === company.domain);
-      return hit ? { ...hit, provenance: prov("sample.person_lookup", { name: fullName, domain: company.domain }) } : null;
-    },
-  };
-}
-
 // ---------------------------------------------------------------- live MCP
 
 function liveClient(config) {
@@ -91,29 +47,33 @@ function liveClient(config) {
   // session; a plain `config.token` still works for tests and pasted tokens.
   const getToken = config.getToken || (async () => config.token);
 
-  // ZoomInfo allows 5 requests a second per user and answers a burst with 429.
-  // A timeline sizes many authors at once, so every request waits its turn,
-  // spaced out, and a 429 waits as long as the server asks and tries again.
+  // One queue for the entire tab group. Retry a short pause once, and respect
+  // longer Retry-After windows without leaving the UI waiting on a timer.
   let queue = Promise.resolve();
-  let lastAt = 0;
-  function throttled(fn) {
+  let lastAt = 0, retryAt = 0;
+  function busy() {
+    const error = new ZiError("rate", "ZoomInfo is busy. Try again in a moment.");
+    error.retryAt = retryAt;
+    return error;
+  }
+  function post(body, forceRefresh) {
     const run = queue.then(async () => {
-      const wait = lastAt + MIN_GAP_MS - Date.now();
-      if (wait > 0) await sleep(wait);
-      lastAt = Date.now();
-      return fn();
+      if (retryAt > Date.now()) throw busy();
+      for (let attempt = 0; ; attempt++) {
+        const wait = Math.max(lastAt + MIN_GAP_MS, retryAt) - Date.now();
+        if (wait > 0) await sleep(wait);
+        lastAt = Date.now();
+        const response = await postOnce(body, forceRefresh);
+        if (response.status !== 429) return response;
+        const header = response.headers.get("Retry-After")?.trim();
+        const now = Date.now();
+        const until = !header ? NaN : /^\d+(?:\.\d+)?$/.test(header) ? now + Number(header) * 1000 : Date.parse(header);
+        retryAt = Number.isFinite(until) && until > now && until < 8.64e15 ? until : now + 1000;
+        if (attempt || retryAt - now > MAX_RETRY_WAIT_MS) throw busy();
+      }
     });
     queue = run.catch(() => {});
     return run;
-  }
-
-  async function post(body, forceRefresh) {
-    for (let attempt = 0; ; attempt++) {
-      const res = await throttled(() => postOnce(body, forceRefresh));
-      if (res.status !== 429 || attempt >= MAX_429_RETRIES) return res;
-      const after = Number(res.headers.get("Retry-After"));
-      await sleep((after > 0 ? after * 1000 : 1000) * (attempt + 1));
-    }
   }
 
   async function postOnce(body, forceRefresh) {
@@ -121,6 +81,7 @@ function liveClient(config) {
     if (!token) throw new ZiError("auth", "Not signed in to ZoomInfo. Use \"Sign in with ZoomInfo\" in the side panel.");
     return fetch(url, {
       method: "POST",
+      signal: AbortSignal.timeout(25000),
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
@@ -131,7 +92,7 @@ function liveClient(config) {
     });
   }
 
-  async function rpc(method, params, { notify = false } = {}) {
+  async function rpc(method, params, { notify = false, renewed = false } = {}) {
     const body = { jsonrpc: "2.0", method, ...(params ? { params } : {}) };
     const id = notify ? undefined : nextId++;
     if (!notify) body.id = id;
@@ -141,11 +102,12 @@ function liveClient(config) {
     const sid = res.headers.get("Mcp-Session-Id");
     if (sid) sessionId = sid;
     if (res.status === 401 || res.status === 403) throw new ZiError("auth", `ZoomInfo MCP rejected the token (${res.status}). Sign in again.`);
-    // Session ended on the server: start a new one and retry this request.
-    if (res.status === 404 && sessionId && method !== "initialize") {
+    // Recover an expired session once. Initializing a session from its own
+    // notification would wait on itself if that route also returns a 404.
+    if (res.status === 404 && sessionId && !renewed && !notify && method !== "initialize") {
       sessionId = null;
       await ensureSession();
-      return rpc(method, params, { notify });
+      return rpc(method, params, { renewed: true });
     }
     if (!res.ok && res.status !== 202) throw new ZiError("http", `ZoomInfo MCP HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
     if (notify) return null;
@@ -158,8 +120,12 @@ function liveClient(config) {
   // Lookups run concurrently; they must share one session, not each start one.
   let starting = null;
   function ensureSession() {
+    if (starting) return starting;
     if (sessionId) return Promise.resolve();
-    starting ||= startSession().finally(() => { starting = null; });
+    starting = startSession().catch(error => {
+      sessionId = null;
+      throw error;
+    }).finally(() => { starting = null; });
     return starting;
   }
 
@@ -167,20 +133,31 @@ function liveClient(config) {
     await rpc("initialize", {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: "x-company-context", version: "0.1.0" },
+      clientInfo: { name: "LinkedX", version: "0.3.0" },
     });
     await rpc("notifications/initialized", undefined, { notify: true });
   }
 
-  async function listTools() {
-    if (toolsCache) return toolsCache;
+  let listing;
+  function listTools({ refresh = false } = {}) {
+    if (retryAt > Date.now()) return Promise.reject(busy());
+    if (refresh) toolsCache = null;
+    if (toolsCache) return Promise.resolve(toolsCache);
+    listing ??= discoverTools().finally(() => { listing = null; });
+    return listing;
+  }
+  async function discoverTools() {
     await ensureSession();
     const tools = [];
+    const seen = new Set();
     let cursor;
     do {
       const r = await rpc("tools/list", cursor ? { cursor } : {});
-      tools.push(...(r?.tools || []));
+      if (!Array.isArray(r?.tools)) throw new ZiError("tools", "ZoomInfo didn’t return a tool list.");
+      tools.push(...r.tools);
       cursor = r?.nextCursor;
+      if (cursor && seen.has(cursor)) throw new ZiError("tools", "ZoomInfo repeated a page of tools.");
+      if (cursor) seen.add(cursor);
     } while (cursor);
     toolsCache = tools;
     return tools;
@@ -193,34 +170,34 @@ function liveClient(config) {
     return r;
   }
 
-  async function pickTool(role) {
-    const override = config.tools?.[role];
-    const tools = await listTools();
-    if (override) return tools.find((t) => t.name === override) || { name: override, inputSchema: {} };
-    const pattern = role === "company"
-      ? [/compan.*(enrich|lookup|get|search)|(enrich|lookup|search).*compan/i]
-      : [/(contact|person|people).*(enrich|lookup|search)|(enrich|lookup|search).*(contact|person|people)/i];
-    // Prefer enrich/lookup (exact match) over search.
-    const ranked = tools.filter((t) => pattern.some((p) => p.test(t.name)))
-      .sort((a, b) => score(b.name) - score(a.name));
-    if (!ranked.length) throw new ZiError("config", `No ZoomInfo ${role} tool found. Pick one in Settings.`);
-    return ranked[0];
+  // Only the two known free searches can be initiated by scrolling. In
+  // particular, old tool overrides cannot turn a lookup into enrichment.
+  async function freeSearch(name, args) {
+    const tool = (await listTools()).find(t => t.name === name);
+    if (toolCredits(tool) !== 0) {
+      throw new ZiError("access", "Free " + (name === "search_contacts" ? "contact" : "company") + " search is unavailable on this account.");
+    }
+    return call(name, args);
   }
 
   return {
     mode: "live",
     costsCredits: true,
     listTools,
+    async queryCompany(name, args, company, kind) {
+      const payload = payloadOf(await call(name,args));
+      return kind === "leaders" ? leaders(normalizePeople(payload),company) : signalRows(payload,company.id,kind);
+    },
     // search_companies is free: name, headcount, revenue, HQ. No industry.
     // Free search, 5 results, then pick the one that really matches: same
     // domain for a domain candidate, a close name for a name candidate.
     async lookupCompany(candidate) {
-      const tool = config.tools?.company || "search_companies";
+      const tool = "search_companies";
       const args = candidate.kind === "domain"
         ? { companyWebsite: `https://www.${candidate.value}`, pageSize: 5 }
         : { companyName: candidate.value, pageSize: 5 };
       args.userIntent = "Size an X.com author's employer for a company-context badge";
-      const r = await call(tool, args);
+      const r = await freeSearch(tool, args);
       const best = bestMatch(candidate, normalizeCompanies(payloadOf(r)));
       return best ? { ...best.company, matchScore: best.score, ...(best.ambiguous ? { matchAmbiguous: true } : {}), provenance: { source: "ZoomInfo MCP", tool, args, at: new Date().toISOString(), credits: 0 } } : null;
     },
@@ -232,7 +209,7 @@ function liveClient(config) {
       const id = Number(company.id);
       if (!id) return null;
       const inIndustries = async (industryList) => {
-        const r = await call("search_companies", { companyIdList: [id], industryList, pageSize: 1,
+        const r = await freeSearch("search_companies", { companyIdList: [id], industryList, pageSize: 1,
           userIntent: "Business kind of an X.com author's employer, for a context badge" });
         return normalizeCompanies(payloadOf(r)).some((c) => Number(c.id) === id);
       };
@@ -249,33 +226,24 @@ function liveClient(config) {
     async searchPeople({ fullName, companyId }) {
       const args = { fullName, pageSize: 5, userIntent: "Find the employer and role of an X.com author for a context badge" };
       if (companyId) args.companyId = String(companyId);
-      const payload = payloadOf(await call("search_contacts", args));
+      const payload = payloadOf(await freeSearch("search_contacts", args));
       const prov = { source: "ZoomInfo MCP", tool: "search_contacts", args, at: new Date().toISOString(), credits: 0 };
       return { people: normalizePeople(payload).map((p) => ({ ...p, provenance: prov })), total: totalOf(payload) };
     },
     // A company by its ZoomInfo ID, from the free search.
     async companyById(id) {
       const args = { companyId: String(id), pageSize: 1, userIntent: "Size an X.com author's employer for a company-context badge" };
-      const c = normalizeCompanies(payloadOf(await call("search_companies", args)))[0];
-      return c ? { ...c, provenance: { source: "ZoomInfo MCP", tool: "search_companies", args, at: new Date().toISOString(), credits: 0 } } : null;
+      const c = normalizeCompanies(payloadOf(await freeSearch("search_companies", args)))[0];
+      return c && String(c.id) === String(id) ? { ...c, provenance: { source: "ZoomInfo MCP", tool: "search_companies", args, at: new Date().toISOString(), credits: 0 } } : null;
     },
     // enrich_companies costs one credit per record not already under management.
-    async enrichCompany(company) {
+    async enrichCompany(company, scopedArgs) {
       const tool = "enrich_companies";
-      const args = { companies: [{ companyId: company.id }],
+      const args = scopedArgs ?? { companies: [{ companyId: company.id }],
         requiredFields: ["name", "website", "employeeCount", "revenue", "industries", "primaryIndustry", "city", "state", "country", "description"],
         userIntent: "Industry for an X.com author's employer (agency/investor detection)" };
       const c = normalizeCompany(payloadOf(await call(tool, args)));
       return c ? { ...c, provenance: { source: "ZoomInfo MCP", tool, args, at: new Date().toISOString(), credits: 1 } } : null;
-    },
-    async lookupPerson(fullName, company) {
-      const tool = config.tools?.person || "enrich_contacts";
-      const args = { contacts: [company.id ? { fullName, companyId: company.id } : { fullName, companyName: company.name }],
-        requiredFields: ["firstName", "lastName", "jobTitle", "managementLevel", "jobFunction", "companyName"],
-        userIntent: "Role of an X.com author at their employer, for a context badge" };
-      const r = await call(tool, args);
-      const p = normalizePerson(payloadOf(r));
-      return p ? { ...p, provenance: { source: "ZoomInfo MCP", tool, args, at: new Date().toISOString() } } : null;
     },
   };
 }
@@ -285,10 +253,6 @@ export class ZiError extends Error {
     super(message);
     this.kind = kind;
   }
-}
-
-function score(name) {
-  return /enrich|lookup|get/i.test(name) ? 2 : 1;
 }
 
 // Fill a tool's declared input schema from the values we have, by property name.
@@ -365,11 +329,18 @@ function pick(obj, re) {
   return undefined;
 }
 
-function num(v) {
-  if (v == null) return undefined;
-  if (typeof v === "number") return v;
-  const n = Number(String(v).replace(/[^0-9.]/g, ""));
-  return Number.isFinite(n) && n > 0 ? n : undefined;
+function quantity(value, money = false) {
+  // A range is not a count. In particular, never turn "11–50" into 1,150.
+  let n = value;
+  if (typeof value === "string") {
+    let text = value.trim();
+    if (money) text = text.replace(/^(?:USD\s*)?\$?\s*/i, "").replace(/\s*USD$/i, "");
+    const match = /^((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([kmb]?)$/i.exec(text);
+    if (!match || (!money && match[2])) return undefined;
+    n = Number(match[1].replaceAll(",", "")) * ({ k: 1e3, m: 1e6, b: 1e9 }[match[2].toLowerCase()] || 1);
+  }
+  if (!Number.isFinite(n)) return undefined;
+  return (money ? n >= 0 : n > 0 && Number.isSafeInteger(n)) ? n : undefined;
 }
 
 function findRecords(node, looksRight, out = [], depth = 0) {
@@ -389,7 +360,10 @@ function findRecords(node, looksRight, out = [], depth = 0) {
 
 const looksLikeCompany = (o) => {
   const keys = Object.keys({ ...o, ...(o.attributes || {}) });
-  return keys.some((k) => /employee/i.test(k)) && keys.some((k) => /name/i.test(k));
+  if (!keys.some(k => /^(company)?name$/i.test(k))) return false;
+  return keys.some(k => /^(?:company)?employees?(?:count|range)?$/i.test(k)) ||
+    /^company$/i.test(o.type) ||
+    (keys.some(k => /^(company)?id$/i.test(k)) && keys.some(k => /^(company)?(website|domain|revenue|industry)$/i.test(k)));
 };
 
 export function normalizeCompanies(payload) {
@@ -397,25 +371,33 @@ export function normalizeCompanies(payload) {
 }
 
 export function normalizeCompany(payload) {
-  const looks = (o) => {
-    const keys = Object.keys({ ...o, ...(o.attributes || {}) });
-    return keys.some((k) => /employee/i.test(k)) && keys.some((k) => /name/i.test(k));
-  };
-  const rec = findRecord(payload, looks);
+  const rec = findRecord(payload, looksLikeCompany);
   if (!rec) return null;
   const flat = { ...rec, ...(rec.attributes || {}) };
-  const revenue = num(pick(flat, /^revenue$|revenue(in)?(usd|amount)?$/i));
-  const industry = pick(flat, /^(primary)?industry$|industries/i);
+  const name = pick(flat, /^(company)?name$/i);
+  if (typeof name !== "string" || !name.trim()) return null;
+  const revenue = quantity(pick(flat, /^revenue(in)?(usd|amount)?$/i), true);
+  const industryNames = (...values) => [...new Set(values.flat()
+    .map(x => x?.name ?? x).filter(x => typeof x === "string" && x.trim()))];
+  const industry = industryNames(pick(flat, /^primaryindustry$/i), pick(flat, /^industry$/i), flat.industries)[0];
+  const web = pick(flat, /^(company)?(website|domain)$/i);
+  const place = re => {
+    const value = pick(flat, re);
+    const text = value?.name || value?.code || value;
+    return typeof text === "string" ? text.trim() || undefined : undefined;
+  };
+  const city = place(/^city$/i), state = place(/^state$/i), country = place(/^country$/i);
   return {
-    id: pick(flat, /^id$|companyid/i)?.toString(),
-    name: pick(flat, /^(company)?name$/i),
-    domain: (pick(flat, /website|domain/i) || "").toString().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0] || undefined,
-    employees: num(pick(flat, /employee(count)?$|employees/i)),
+    id: pick(flat, /^(?:company)?id$/i)?.toString(),
+    name: name.trim(),
+    domain: typeof web === "string" && hostOf(web) || undefined,
+    employees: quantity(pick(flat, /^(?:company)?employees?(?:count)?$/i)),
     // search_companies and enrich_companies both return revenue in plain USD.
     revenueUsd: revenue,
-    industry: Array.isArray(industry) ? industry[0]?.name ?? industry[0] : industry?.name ?? industry,
-    subIndustries: [].concat(flat.industries || pick(flat, /subindustr/i) || []).map((x) => x?.name ?? x),
-    hq: [pick(flat, /^city$/i), pick(flat, /^state$/i), pick(flat, /^country$/i)].filter(Boolean).join(", ") || undefined,
+    industry,
+    subIndustries: industryNames(flat.industries, pick(flat, /subindustr/i)),
+    city, state, country,
+    hq: [city, state, country].filter(Boolean).join(", ") || undefined,
     description: pick(flat, /description/i),
   };
 }
@@ -458,37 +440,37 @@ export function nameSimilarity(a, b) {
   return total ? (2 * inter) / total : 0;
 }
 
-const rootOf = (d) => String(d || "").toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0];
+const rootOf = d => (hostOf(d) || "").replace(/\.$/, "");
 
 /** Picks the result that matches the candidate, or null if none is close enough. */
 export function bestMatch(candidate, companies) {
   let best = null;
   const scores = [];
-  for (const [i, c] of companies.entries()) {
+  for (const c of companies) {
     let score;
     if (candidate.kind === "domain") {
       const want = rootOf(candidate.value);
       const got = rootOf(c.domain);
-      score = got && (got === want || got.endsWith(`.${want}`) || want.endsWith(`.${got}`)) ? 1
-        : nameSimilarity(want.split(".")[0], c.name) >= 0.8 ? 0.75 : i === 0 ? 0.6 : 0;
+      if (!want.includes(".") || !got.includes(".")) continue;
+      const related = got.endsWith(`.${want}`) || want.endsWith(`.${got}`);
+      if (got !== want && (candidate.strict || !related)) continue;
+      score = 1;
     } else {
       score = Math.max(nameSimilarity(candidate.value, c.name), nameSimilarity(candidate.value, rootOf(c.domain).split(".")[0]));
     }
-    // A guessed domain (raindrop.ai from @raindrop_ai) proves nothing unless
-    // ZoomInfo has exactly that domain.
-    if (candidate.strict && score < 1) score = 0;
-    // Earlier results win ties: ZoomInfo ranks by relevance.
-    score -= i * 0.01;
-    scores.push({ company: c, score });
-    if (!best || score > best.score) best = { company: c, score };
+    const hit = { company: c, score };
+    scores.push(hit);
+    // Preserve the supplied ordering on ties without changing the score.
+    if (!best || score > best.score) best = hit;
   }
-  if (!best || best.score < (candidate.kind === "domain" ? 0.55 : 0.7)) return null;
+  if (!best || best.score < 0.7) return null;
   // By name alone, two different companies that both fit ("Atlan" the data
   // startup, "Atlan Holdings Berhad") mean we can't tell which one it is.
   if (candidate.kind === "name") {
-    const rivals = scores.filter((s) => s !== scores.find((x) => x.company === best.company) &&
-      s.score >= best.score - 0.1 && s.score >= 0.8 && rootOf(s.company.domain) !== rootOf(best.company.domain));
-    if (rivals.length) best.ambiguous = true;
+    const domain = rootOf(best.company.domain);
+    const rival = scores.some(s => s !== best && s.score >= best.score - 0.1 && s.score >= 0.8 &&
+      (!best.company.id || s.company.id !== best.company.id) && (!domain || rootOf(s.company.domain) !== domain));
+    if (rival) best.ambiguous = true;
   }
   return best;
 }

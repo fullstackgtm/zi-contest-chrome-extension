@@ -11,9 +11,12 @@
 // A profile that points at another company (usejog.com) vetoes a match at a
 // company it never mentions.
 
-import { handleVariants, hostOf, cleanName } from "./resolve.js";
+import { handleVariants, hostOf, cleanName, currentBio } from "./resolve.js";
+import "./model.js";
 
-const squash = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const { normalize, includesPhrase, statedRole } = globalThis.LinkedXModel;
+const squash = s => normalize(s).replaceAll(" ", "");
+const companyWords = name => normalize(name).replace(/(?: (?:inc|incorporated|corp|corporation|llc|gmbh|limited|ltd|company))+$/, "");
 
 // "Emily Vince", "Prukalpa ✨", "dan hicks @gtmsh…" → a searchable full name, or null.
 export function personName(profile) {
@@ -38,6 +41,7 @@ export function profileClues(profile, candidates = []) {
     if (q.length >= 3) clues.add(q);
   };
   for (const c of candidates) {
+    if (/\bpast\b/i.test(c.source)) continue;
     if (c.kind === "domain") add(c.value.split(".")[0]);
     else {
       add(c.value);
@@ -45,7 +49,9 @@ export function profileClues(profile, candidates = []) {
     }
   }
   if (profile?.affiliation?.name) add(profile.affiliation.name);
+  const now = new Set([...currentBio(profile?.bio).matchAll(/@([a-z0-9_]{1,15})\b/gi)].map(m => m[1].toLowerCase()));
   for (const [h, l] of Object.entries(profile?.linked || {})) {
+    if (!now.has(h.toLowerCase()) && profile.affiliation?.handle?.toLowerCase() !== h.toLowerCase()) continue;
     add(h);
     handleVariants(h).forEach(add);
     if (l?.name) add(l.name);
@@ -63,20 +69,16 @@ const ROLE_WORDS = ["founder", "ceo", "cto", "cfo", "coo", "cmo", "cro", "presid
   "demand", "brand", "content", "community", "devrel", "advocate", "analyst", "consultant", "writer", "editor"];
 
 function roleWords(text) {
-  const t = String(text || "").toLowerCase().replace(/co-?founder/g, "founder");
-  return new Set(ROLE_WORDS.filter((w) => new RegExp(`\\b${w}`).test(t)));
+  const words = new Set(statedRole(text).replace(/\bco ?founder\b/g, "founder").split(" "));
+  return new Set(ROLE_WORDS.filter(w => words.has(w)));
 }
 
 function companyNamed(companyName, clues, bio) {
-  const q = squash(companyName);
+  const name = companyWords(companyName);
+  const q = squash(name);
   if (q.length < 3) return false;
-  const bioQ = squash(bio);
-  if (q.length >= 4 && bioQ.includes(q)) return true;
-  for (const c of clues) {
-    if (c === q) return true;
-    if (Math.min(c.length, q.length) >= 4 && (q.startsWith(c) || c.startsWith(q))) return true;
-  }
-  return false;
+  if (clues.has(q) || clues.has(squash(companyName))) return true;
+  return q.length >= 4 && includesPhrase(normalize(bio), name);
 }
 
 /**
@@ -89,9 +91,14 @@ function companyNamed(companyName, clues, bio) {
 export function pickPerson(profile, candidates, people, total = people.length) {
   if (!people.length) return { reject: "ZoomInfo has no person by that name" };
   const clues = profileClues(profile, candidates);
-  const bio = profile?.bio || "";
+  const bio = currentBio(profile?.bio);
 
+  const canonical = name => String(name || "").toLowerCase().normalize("NFKD").replace(/[^\p{L}]/gu, "");
+  const author = personName(profile);
+  if (author) people = people.filter(p => canonical(p.name) === canonical(author));
+  if (!people.length) return { reject: "No exact name match in ZoomInfo" };
   const named = people.filter((p) => p.companyName && companyNamed(p.companyName, clues, bio));
+  if (named.length > 1) return { reject: "More than one matching contact at the named employers" };
   if (named.length) {
     const p = named[0];
     return { person: p, confidence: 0.85,

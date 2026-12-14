@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "X Company Context (ZoomInfo)",
-  "version": "0.1.0",
-  "description": "Badges every X author with their company's size and kind from ZoomInfo, so you can tell whose advice fits your stage.",
+  "name": "LinkedX — Powered by ZoomInfo",
+  "version": "0.3.0",
+  "description": "Find people who match your ideal customer profile on X with ZoomInfo job titles, company details and feed filters.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAq69tD5LJ+6frxXzxI3+pjo4jgnh+A8T+zJYKunp0FhKTP3LQQk7zy9J9P9PBGdlYXHxBYy8fss8QQ/MEs90sVSjfzSDg+pLbIbn3iOLJ67y7fjcuRYJRQes2UHy77vX976U86yA1IpRx8zN/B6uXOklG6iRDn45iuKQWuG5fvTbvx/ZaNhiRPL7VqrtFMxl1Qw5yCJksF5uo28Eozn2V9XVAmvSjQXKwFsfdgvZKV7hGnQjBsmJhNJ9lxbuibbEVZNZ5GFPpn9bu7uAvcCl46nybqvDb0bo8NBTyp6W/pxcso078wxtMa6UwPHEHMGyonrPKnYHaimmFMUFeBYYDwwIDAQAB",
   "permissions": [
     "storage",
@@ -24,7 +24,7 @@
     "default_path": "sidepanel/panel.html"
   },
   "action": {
-    "default_title": "X Company Context",
+    "default_title": "LinkedX",
     "default_icon": {
       "128": "icons/icon128.png"
     }
@@ -52,10 +52,19 @@
         "http://127.0.0.1/demo/*"
       ],
       "js": [
-        "src/content.js"
+        "src/model.js",
+        "src/icp.js",
+        "src/x-profile.js",
+        "src/content.js",
+        "src/ui.js",
+        "src/views.js",
+        "src/drawer.js",
+        "src/skin.js"
       ],
       "css": [
-        "src/content.css"
+        "src/content.css",
+        "src/skin.css",
+        "src/drawer.css"
       ],
       "run_at": "document_idle"
     }

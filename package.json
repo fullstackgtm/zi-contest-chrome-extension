@@ -1,11 +1,22 @@
 {
   "name": "zi-contest-chrome-extension",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Chrome extension: company size and context badges on x.com, from ZoomInfo",
+  "description": "Find people who match your ideal customer profile on X with ZoomInfo job titles, company details and feed filters.",
   "scripts": {
     "test": "node --test tests/*.test.js",
-    "demo": "python3 -m http.server 8765"
+    "demo": "node demo/server.js",
+    "demo:preview": "node demo/preview-server.js",
+    "demo:build": "node scripts/build-demo.js",
+    "check:design": "node scripts/check-design.js",
+    "package": "python3 scripts/package.py",
+    "build": "npm run demo:build && npm run package",
+    "verify": "npm test && npm run check:design && npm run build"
+  },
+  "devDependencies": {
+    "axe-core": "4.14.1",
+    "esbuild": "0.28.2",
+    "jsdom": "^31.2.0"
   }
 }

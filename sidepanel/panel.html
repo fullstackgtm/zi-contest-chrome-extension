@@ -1,113 +1,98 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>X Company Context</title>
-  <link rel="stylesheet" href="panel.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LinkedX</title>
+  <link rel="stylesheet" href="panel.css">
 </head>
 <body>
   <header>
-    <div class="brand">
-      <span class="logo" aria-hidden="true"></span>
-      <h1>X Company Context</h1>
-    </div>
-    <span id="mode-pill" class="pill"></span>
+    <h1>Linked<span>X</span></h1>
+    <label class="toggle"><input id="skin" type="checkbox" role="switch"> LinkedX feed</label>
   </header>
-
-  <section id="account" class="card">
-    <div class="account-head">
-      <div>
-        <h2>ZoomInfo account</h2>
-        <p id="auth-state" class="hint">Checking…</p>
+  <main>
+    <section id="detail" aria-label="Author details" hidden></section>
+    <section id="account">
+      <div class="line"><h2>ZoomInfo</h2><span id="mode-pill" role="status">Checking…</span></div>
+      <p id="auth-state" class="hint"></p>
+      <p id="access-state" class="hint" hidden></p>
+      <div class="row">
+        <button id="signin" hidden>Sign in with ZoomInfo</button>
+        <button id="recheck" class="linkish" hidden>Check again</button>
+        <button id="pause" class="linkish" hidden>Pause lookups</button>
+        <button id="signout" class="linkish" hidden>Sign out</button>
       </div>
-      <div class="row tight">
-        <button id="signin">Sign in with ZoomInfo</button>
-        <button id="signout" class="ghost" hidden>Sign out</button>
-      </div>
-    </div>
-    <p id="auth-error" class="err" hidden></p>
-  </section>
-
-  <div id="approval" class="banner" hidden>
-    <p><strong>Paid lookup budget used up.</strong> <span id="approval-text"></span></p>
-    <div class="row">
-      <button data-extra="10">Allow 10 more</button>
-      <button data-extra="50">Allow 50 more</button>
-    </div>
-  </div>
-
-  <section id="stage" class="card">
-    <h2>Your stage</h2>
-    <p class="hint">Posts from companies like yours get an outlined badge. Advice from very different companies can fade out.</p>
-    <div class="tiers" id="tier-buttons"></div>
-    <div class="row">
-      <label>Kind
+      <p id="auth-error" role="alert" hidden></p>
+    </section>
+    <section id="icp">
+      <div class="line"><h2>My ICP</h2><span id="icp-count" class="hint"></span></div>
+      <p id="icp-state" class="hint"></p>
+      <div class="row"><button id="open-icp">Set up my ICP</button>
+        <button id="reset-filter" class="linkish" hidden>Show all posts</button></div>
+      <p id="icp-feedback" role="status" hidden></p>
+    </section>
+    <details id="stage">
+      <summary>My stage <span id="stage-state" class="hint"></span></summary>
+      <p class="hint">Match companies like yours. This is separate from your ideal customer profile.</p>
+      <div id="tier-buttons" class="tiers" role="group" aria-label="Company size"></div>
+      <button id="clear-stage" class="linkish" hidden>Clear stage</button>
+      <label>Also match business type
         <select id="me-kind">
+          <option value="">Any business type</option>
           <option>Operator</option><option>Agency</option><option>Investor</option><option>Media</option>
         </select>
       </label>
-      <label class="toggle"><input type="checkbox" id="fade-far" /> Fade far-off companies</label>
-    </div>
-  </section>
-
-  <section id="detail" class="card" hidden></section>
-
-  <section class="card" id="recent-card">
-    <h2>Recently sized <span class="count" id="recent-count"></span></h2>
-    <div id="mix" class="mix"></div>
-    <div id="filters" class="chips" role="toolbar" aria-label="Filter by stage"></div>
-    <ul id="recent" class="recent"></ul>
-    <button id="recent-more" class="linkish" hidden></button>
-    <p id="recent-empty" class="hint">Scroll x.com. Each author gets a badge, and the ones you click show up here.</p>
-  </section>
-
-  <details class="card" id="settings">
-    <summary>Settings</summary>
-    <label>Data source
-      <select id="mode">
-        <option value="sample">Sample data (no credits)</option>
-        <option value="live">ZoomInfo MCP (live; sizing is free)</option>
-      </select>
-    </label>
-    <div id="live-fields">
-      <button id="discover" class="ghost">List ZoomInfo tools</button>
-      <div id="tool-pickers" hidden>
-        <label>Company lookup tool <select id="tool-company"></select></label>
-        <label>Contact lookup tool <select id="tool-person"></select></label>
-      </div>
-      <ul id="tool-list" class="tools"></ul>
-    </div>
-    <details class="adv">
-      <summary>Advanced: endpoint, OAuth client, pasted token</summary>
-      <label>MCP endpoint <input id="mcp-url" placeholder="https://mcp.zoominfo.com/mcp" /></label>
-      <label>Redirect URI <span class="hint">(give this to ZoomInfo when they approve the client)</span>
-        <input id="redirect-uri" readonly />
+      <label>Past employers
+        <textarea id="past" rows="2" placeholder="Acme, example.com"></textarea>
       </label>
-      <label>OAuth client name <input id="client-name" placeholder="X Company Context" /></label>
-      <label>OAuth client ID <span class="hint">(if ZoomInfo issued one; skips registration)</span>
-        <input id="client-id" autocomplete="off" />
-      </label>
-      <label>OAuth client secret <input id="client-secret" type="password" autocomplete="off" /></label>
-      <label>Access token <span class="hint">(fallback: used only when not signed in)</span>
-        <input id="token" type="password" autocomplete="off" placeholder="Bearer token for mcp.zoominfo.com" />
-      </label>
+      <p class="hint">Separate companies with commas or line breaks.</p>
+      <button class="secondary" id="save-past">Save past employers</button>
+      <p id="stage-confirm" role="status" hidden></p>
     </details>
-    <div class="ai-box">
-      <label class="toggle"><input type="checkbox" id="ai-match" /> On-device AI matching</label>
-      <p class="hint" id="ai-state">Checking…</p>
-      <button id="ai-download" class="ghost" hidden>Download Chrome's on-device model</button>
-    </div>
-    <label>My past employers <span class="hint">(one per line; their people get a ★)</span>
-      <textarea id="past" rows="3" placeholder="Globex&#10;initech.com"></textarea>
-    </label>
-    <div class="row">
-      <button id="save">Save</button>
-      <button id="clear" class="ghost">Clear cache</button>
-    </div>
-    <p id="saved" class="hint" hidden>Saved.</p>
-  </details>
-
+    <section id="recent-card">
+      <div class="line"><h2>Recent authors</h2><span class="hint" id="recent-count"></span></div>
+      <div id="filters" role="group" aria-label="Filter recent authors by ICP or company size"></div>
+      <div class="line hint" id="recent-labels" hidden><span>Author and role</span><span>Employees</span></div>
+      <ul id="recent"></ul>
+      <button id="recent-more" class="linkish" hidden></button>
+      <p id="recent-empty" class="hint">Scroll through X to check authors.</p>
+    </section>
+    <details id="allowance">
+      <summary>Research allowance <span id="allowance-state" class="hint"></span></summary>
+      <p id="approval-text"></p>
+      <p class="hint">This browser limit counts requests that could cost credits. It’s separate from your ZoomInfo balance. Each report asks for confirmation before it can spend credits.</p>
+      <div id="approval" class="row">
+        <button data-extra="10" class="secondary">Allow 10 more</button>
+        <button data-extra="50" class="secondary">Allow 50 more</button>
+      </div>
+      <p id="allowance-error" role="alert" hidden></p>
+    </details>
+    <details id="settings">
+      <summary>Settings</summary>
+      <label class="toggle" id="fade-label"><input type="checkbox" id="fade-far"> Dim companies two or more stages away in compact mode</label>
+      <label class="toggle"><input type="checkbox" id="ai-match"> On-device AI matching</label>
+      <p class="hint" id="ai-state">Checking availability…</p>
+      <button id="ai-download" class="secondary" hidden>Download Chrome’s model</button>
+      <p class="hint">LinkedX stores lookup results for seven days and reports for 24 hours. Clearing them keeps your saved people, ICPs, and connection.</p>
+      <button id="clear" class="secondary">Clear lookup cache</button>
+      <p role="status" id="cache-status" hidden></p>
+      <details class="adv">
+        <summary>Advanced connection settings</summary>
+        <label>MCP endpoint<input id="mcp-url" type="url" placeholder="https://mcp.zoominfo.com/mcp"></label>
+        <label>Redirect URI<input id="redirect-uri" readonly></label>
+        <label>OAuth client name<input id="client-name" placeholder="LinkedX"></label>
+        <label>OAuth client ID<input id="client-id" autocomplete="off"></label>
+        <label>OAuth client secret<input id="client-secret" type="password" autocomplete="off"></label>
+        <label>Access token (optional)<input id="token" type="password" autocomplete="off"></label>
+        <p class="hint">A pasted token is used only when signed out. Save these settings before connecting.</p>
+        <div class="row"><button id="save">Save connection</button>
+          <button id="discover" class="secondary">List ZoomInfo tools</button></div>
+        <p id="saved" role="status" hidden></p>
+        <ul id="tool-list"></ul>
+      </details>
+    </details>
+  </main>
   <script type="module" src="panel.js"></script>
 </body>
 </html>

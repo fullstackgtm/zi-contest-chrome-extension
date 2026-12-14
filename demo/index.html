@@ -8,9 +8,34 @@
   :root { --bg: #fff; --ink: #0f1419; --muted: #536471; --line: #eff3f4; }
   @media (prefers-color-scheme: dark) { :root { --bg: #000; --ink: #e7e9ea; --muted: #71767b; --line: #2f3336; } }
   body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  main { max-width: 600px; margin: 0 auto; border-left: 1px solid var(--line); border-right: 1px solid var(--line); min-height: 100vh; }
+  .shell { display: flex; justify-content: center; }
+  header[role="banner"] { width: 240px; padding: 16px; font-size: 26px; font-weight: 900; }
+  main[role="main"] { display: flex; flex-direction: column; flex-grow: 1; align-items: flex-start; }
+  .cols { display: flex; gap: 24px; }
+  [data-testid="primaryColumn"] { width: 600px; border-left: 1px solid var(--line); border-right: 1px solid var(--line); min-height: 100vh; }
+  [data-testid="sidebarColumn"] { width: 350px; padding: 12px; color: var(--muted); }
+  [data-testid="Tweet-User-Avatar"] img { width: 40px; height: 40px; border-radius: 50%; }
+  [data-testid="User-Name"] > div { display: flex; gap: 4px; align-items: center; }
+  article [role="group"] { display: flex; justify-content: space-between; max-width: 100%; margin-top: 8px; color: var(--muted); }
+  article [role="group"] button { all: unset; cursor: pointer; display: inline-flex; gap: 4px; align-items: center; padding: 4px 6px; font-size: 13px; }
+  article [role="group"] svg { width: 18px; height: 18px; fill: currentColor; }
+  time { color: var(--muted); }
   .top { padding: 14px 16px; font-weight: 800; font-size: 20px; border-bottom: 1px solid var(--line); }
   .note { padding: 8px 16px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
+  article > div:nth-child(2) { min-width: 0; }
+  html:not([data-zic-skin]) .cols { max-width: 100%; }
+  html:not([data-zic-skin]) main { min-width: 0; max-width: 100%; }
+  html:not([data-zic-skin]) [data-testid="primaryColumn"] { max-width: 100%; box-sizing: border-box; }
+  @media (max-width: 1250px) {
+    html:not([data-zic-skin]) [data-testid="sidebarColumn"] { display: none; }
+  }
+  @media (max-width: 900px) {
+    html:not([data-zic-skin]) header[role="banner"] { display: none; }
+    html:not([data-zic-skin]) main[role="main"] { align-items: center; }
+  }
+  @media (max-width: 460px) {
+    html:not([data-zic-skin]) article { padding: 10px; }
+  }
   article { display: flex; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
   .av { width: 40px; height: 40px; border-radius: 50%; flex-shrink: 0; }
   [data-testid="User-Name"] { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
@@ -21,11 +46,17 @@
 </style>
 </head>
 <body>
-<main data-testid="primaryColumn">
+<div id="react-root"><div class="shell">
+<header role="banner">𝕏 <nav><div data-testid="SideNav_AccountSwitcher_Button"><span>Alex Chen</span><img alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='72' height='72'%3E%3Crect width='72' height='72' fill='%231c4175'/%3E%3Ctext x='36' y='44' text-anchor='middle' font-family='Arial' font-size='25' fill='white'%3EAC%3C/text%3E%3C/svg%3E"></div><a data-testid="AppTabBar_Profile_Link" href="/demo_me"></a></nav></header>
+<main role="main"><div class="cols">
+<div data-testid="primaryColumn">
   <div class="top">Home</div>
-  <div class="note">Offline demo: a fake X timeline with fictional people. The extension badges these posts the same way it badges x.com.</div>
+  <div class="note">Sample feed · Fictional people and companies</div>
   <div id="feed"></div>
-</main>
+</div>
+<div data-testid="sidebarColumn">What's happening</div>
+</div></main>
+</div></div>
 
 <script type="application/json" id="zic-demo-profiles">
 [
@@ -34,31 +65,42 @@
   {"handle": "priyabuilds", "name": "Priya Natarajan", "bio": "Founder @brightlinegrowth. We run demand gen for seed–Series B.", "website": "brightline.agency"},
   {"handle": "samw_vc", "name": "Sam Whitfield", "bio": "GP @pinecrestvc. Seed + A. Ex-operator.", "website": "pinecrest.vc"},
   {"handle": "lena_demand", "name": "Lena Brandt", "bio": "Director of Demand Gen at Tessera Health. Opinions mine.", "website": ""},
-  {"handle": "growthghost", "name": "growth ghost 👻", "bio": "shitposting about pipeline. dms open.", "website": "linktr.ee/growthghost"},
+  {"handle": "growthghost", "name": "growth ghost 👻", "bio": "writing about pipeline. dms open.", "website": "linktr.ee/growthghost"},
   {"handle": "jkimfinance", "name": "J. Kim", "bio": "Payments infra. Head of Product at Initech.", "website": "jkim.me"}
 ]
 </script>
 
 <script>
   const posts = [
-    ["mayaokafor", "We killed our SDR team and every founder does sales for the first $2M ARR. Best decision we made."],
-    ["dreyes_revops", "If your territory plan isn't modeled against capacity by segment, you're guessing. Our planning cycle starts 5 months before FY."],
-    ["priyabuilds", "Cold email is dead. Our clients get 4x the pipeline from founder-led LinkedIn. Here's the exact playbook 🧵"],
-    ["growthghost", "unpopular opinion: your ICP doc is a vibe, not a strategy"],
+    ["mayaokafor", "Our first $2M in ARR came from founder-led sales. We’re hiring our first sales leader. What would you look for?"],
+    ["dreyes_revops", "We moved 12 accounts to one rep and cut handoffs in half. How often do you redraw territories?"],
+    ["priyabuilds", "We just opened our second office. Looking for a local partner to help with our first customer event in Brooklyn."],
+    ["growthghost", "asked five people on our team who we sell to. got six different answers."],
     ["samw_vc", "The best seed-stage GTM teams I see have zero process and one obsessive founder."],
     ["lena_demand", "We moved 30% of paid budget into field events this year. Pipeline per dollar doubled for enterprise deals."],
     ["jkimfinance", "Self-serve first, sales later. Don't hire AEs until you see 50 orgs pulling the product."],
   ];
   const profiles = Object.fromEntries(JSON.parse(document.getElementById("zic-demo-profiles").textContent).map((p) => [p.handle, p]));
-  const hue = (s) => [...s].reduce((a, c) => a + c.charCodeAt(0), 0) % 360;
-  document.getElementById("feed").innerHTML = posts.map(([h, text]) => {
+  const colours = ["973b59", "235e8e", "287066", "4a5263", "754c3b", "625588", "53683f"];
+  const icon = (d) => `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`;
+  const ACTIONS = [
+    ["reply", "M1.75 10c0-4.42 3.58-8 8-8h4.37c4.49 0 8.13 3.64 8.13 8.13 0 2.96-1.6 5.68-4.2 7.1L10 21.27v-3.27H9.75c-4.42 0-8-3.58-8-8z", 12],
+    ["retweet", "M4.5 3.88l4.43 4.14-1.36 1.46L5.5 7.55V16c0 1.1.9 2 2 2H13v2H7.5c-2.21 0-4-1.79-4-4V7.55L1.43 9.48.07 8.02 4.5 3.88zM16.5 6H11V4h5.5c2.21 0 4 1.79 4 4v8.45l2.07-1.93 1.36 1.46-4.43 4.14-4.43-4.14 1.36-1.46 2.07 1.93V8c0-1.1-.9-2-2-2z", 31],
+    ["like", "M16.7 3.5c-1.7 0-3.3.9-4.2 2.3-.9-1.4-2.5-2.3-4.2-2.3C5.6 3.5 3.5 5.7 3.5 8.5c0 5.4 8.9 11 9 11s9-5.6 9-11c0-2.8-2.1-5-4.8-5z", 248],
+    ["bookmark", "M4 4.5C4 3.12 5.12 2 6.5 2h11C18.88 2 20 3.12 20 4.5v18.44l-8-5.71-8 5.71V4.5z", ""],
+  ];
+  const activity = [[12, 31, 248], [8, 13, 92], [26, 45, 317], [4, 6, 50], [7, 24, 115], [16, 32, 191], [10, 12, 163]];
+  const actions = i => `<div role="group">${ACTIONS.map(([id, d], index) => `<button data-testid="${id}" aria-label="${id}">${icon(d)}<span>${activity[i][index] ?? ""}</span></button>`).join("")}</div>`;
+  document.getElementById("feed").innerHTML = posts.map(([h, text], i) => {
     const p = profiles[h];
-    const aff = p.affiliation ? `<a class="aff" href="/${p.affiliation.handle}"><img alt="${p.affiliation.name}" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect width='16' height='16' fill='%23965228'/%3E%3C/svg%3E"></a>` : "";
+    const aff = p.affiliation ? `<a class="aff" href="/${p.affiliation.handle}"><img alt="${p.affiliation.name}" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect width='16' height='16' fill='%23165c86'/%3E%3Ctext x='8' y='12' font-family='Arial' font-weight='bold' font-size='11' fill='white' text-anchor='middle'%3EG%3C/text%3E%3C/svg%3E"></a>` : "";
+    const av = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><rect width='40' height='40' fill='#${colours[i]}'/><text x='20' y='26' font-family='sans-serif' font-size='14' fill='white' text-anchor='middle'>${p.name.split(" ").map(w => w[0]).slice(0, 2).join("").toUpperCase()}</text></svg>`)}`;
     return `<article data-testid="tweet">
-      <div class="av" style="background:hsl(${hue(h)} 45% 55%)"></div>
-      <div>
-        <div data-testid="User-Name"><a href="/${h}"><span class="nm">${p.name}</span></a>${aff}<a href="/${h}"><span class="hd">@${h}</span></a></div>
-        <p>${text}</p>
+      <div data-testid="Tweet-User-Avatar"><img src="${av}" alt=""></div>
+      <div style="flex:1">
+        <div data-testid="User-Name"><div><a href="/${h}"><span class="nm">${p.name}</span></a>${aff}</div><div><a href="/${h}"><span class="hd">@${h}</span></a><span aria-hidden="true">·</span><a href="/${h}/status/${i}"><time>${i + 1}h</time></a></div></div>
+        <p data-testid="tweetText">${text}</p>
+        ${actions(i)}
       </div></article>`;
   }).join("");
 </script>

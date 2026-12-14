@@ -171,3 +171,35 @@ test("an affiliation with no website ranks below the product the bio names", () 
   // The badge's account wasn't loaded: no reason to doubt the name.
   assert.equal(top({ ...dax, linked: {} })[0], "name:Anomaly");
 });
+test("a website cannot confirm a namesake, an unrelated first hit or a company with no domain", () => {
+  const candidate = { kind:"domain", value:"atlas.example" };
+  const results = [
+    { id:"1", name:"Other", domain:"somewhere.invalid" }, { id:"2", name:"Atlas", domain:"atlas.com" },
+    { id:"3", name:"Atlas" }, { id:"4", name:"Atlas", domain:"notatlas.example" },
+  ];
+  assert.equal(bestMatch(candidate, results), null);
+  const related = { id:"5", name:"Atlas", domain:"app.atlas.example" };
+  assert.equal(bestMatch(candidate, [...results, related]).company.id, "5");
+  assert.equal(bestMatch({ ...candidate, strict:true }, [related]), null);
+  const correct = { id:"6", name:"Atlas", domain:"https://WWW.Atlas.Example/about" };
+  assert.equal(bestMatch(candidate, [...results, correct]).score, 1);
+  assert.ok(bestMatch({kind:"name", value:"Atlas"}, [{id:"1",name:"Atlas"},{id:"2",name:"Atlas"}]).ambiguous);
+});
+
+test("missing or ranged headcount stays unknown and structured ZoomInfo values produce readable company data", () => {
+  const values = normalizeCompanies({data:[
+    { type:"Company", id:"1", attributes:{ name:"One", website:"WWW.ONE.EXAMPLE", revenue:"$6.5M" } },
+    { type:"Company", id:"2", attributes:{ name:"Two", employeeCount:"11–50", revenue:"$1M - $5M" } },
+    { id:"3", name:"Three", employeeCount:"1,200", industries:[{id:"99"},{name:"Cloud"}], primaryIndustry:{name:"Software"},
+      city:"San Diego", state:{code:"CA"}, country:{name:"United States"}, revenue:"USD 3,200,000" },
+    { id:"4", name:"Four", employees:0, revenue:-50 },
+    { firstName:"Someone", lastName:"Else", employeeCount: 100 },
+  ]});
+  assert.equal(values.length, 4);
+  assert.deepEqual(values.map(o=>o.employees), [undefined, undefined, 1200, undefined]);
+  assert.deepEqual(values.map(o=>o.revenueUsd), [6500000, undefined, 3200000, undefined]);
+  assert.equal(values[0].domain, "one.example");
+  assert.equal(values[2].industry, "Software");
+  assert.equal(values[2].hq, "San Diego, CA, United States");
+  assert.deepEqual(values[2].subIndustries, ["Cloud"]);
+});

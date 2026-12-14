@@ -158,3 +158,81 @@ function idToken(claims) {
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
   return `${b64({ alg: "none" })}.${b64(claims)}.`;
 }
+test("a failed session handshake ends cleanly and the next check can reconnect", { timeout: 5000 }, async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  let count = 0, fail = true;
+  globalThis.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    if (body.method === "initialize") {
+      count++;
+      return json({ id:body.id, result:{} }, 200, { "Mcp-Session-Id":"handshake-" + count });
+    }
+    if (body.method === "notifications/initialized") return new Response(null, {status:fail ? 404 : 202});
+    return json({id:body.id,result:{ tools:[{ name:"search_companies" }] }});
+  };
+  const client = createZoomInfo({ mode:"live", token:"fixture" });
+  await assert.rejects(client.listTools(), /404/);
+  assert.equal(count, 1);
+  fail = false;
+  assert.equal((await client.listTools())[0].name, "search_companies");
+  assert.equal(count, 2);
+});
+
+test("persistent 404s and repeated tool pages cannot trap users in a loading state", { timeout: 6000 }, async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  let sessions = 0, requests = 0;
+  globalThis.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    if (body.method === "initialize") {
+      sessions++;
+      return json({ id:body.id, result:{} }, 200, { "Mcp-Session-Id":"repeat-" + sessions });
+    }
+    if (!body.id) return new Response(null, {status:202});
+    requests++;
+    if (requests <= 2) return new Response(null,{ status:404 });
+    return json({id:body.id,result:{ tools:[], nextCursor:"again" }});
+  };
+  const client = createZoomInfo({ mode:"live", token:"fixture" });
+  await assert.rejects(client.listTools(), /404/);
+  assert.equal(sessions, 2);
+  assert.equal(requests, 2);
+  await assert.rejects(client.listTools({refresh:true}), /repeated/);
+  assert.equal(requests,4);
+});
+test("a long Retry-After ends the loading state and pauses other lookups for the same session", { timeout:3000 }, async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  for (const header of ["120", new Date(Date.now() + 82_000).toUTCString()]) {
+    let attempts = 0;
+    globalThis.fetch = async () => {
+      attempts++;
+      return new Response(null, { status:429, headers: { "Retry-After":header } });
+    };
+    const client = createZoomInfo({ mode:"live", token:"fixture" });
+    const busy = error => error.kind === "rate" && error.retryAt > Date.now() + 60_000;
+    await assert.rejects(client.listTools(), busy);
+    await assert.rejects(client.listTools({refresh:true}), busy);
+    assert.equal(attempts, 1);
+  }
+});
+test("a short rate limit can recover once while callers share their session", { timeout: 4000 }, async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  let sessions = 0;
+  globalThis.fetch = async (_url, options) => {
+    const body = JSON.parse(options.body);
+    if (body.method === "initialize") {
+      if (++sessions === 1) return new Response(null, {status:429, headers: { "Retry-After":"0.1" }});
+      return json({ id:body.id, result:{} }, 200, { "Mcp-Session-Id":"retry" });
+    }
+    if (!body.id) return new Response(null,{status:202});
+    return json({id:body.id, result:{ tools:[{name:"search_contacts"}] }});
+  };
+  const client = createZoomInfo({mode:"live",token:"fixture"});
+  const [a,b] = await Promise.all([client.listTools(),client.listTools()]);
+  assert.equal(a[0].name, "search_contacts");
+  assert.deepEqual(a,b);
+  assert.equal(sessions, 2);
+});

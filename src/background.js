@@ -1,44 +1,30 @@
 // Service worker: resolves X profiles to companies, caches, and enforces the
 // live-credit budget. Content scripts and the side panel talk to it by message.
 
+import { RESOLVER_V, TTL_MS, clearCache, freshProfile, freshReport, persist, prune } from "./cache.js";
+import { feedSettings, normalizeSettings } from "./settings.js";
+import { research, requestFor, reportOptions, toolCredits } from "./research.js";
 import { companyCandidates, conflictingDomain, rootDomain } from "./resolve.js";
 import { badgeFor } from "./classify.js";
 import { createZoomInfo, normName, ZiError, ZI_MCP_URL } from "./zoominfo.js";
 import * as oauth from "./oauth.js";
 import { llmCandidates } from "./llm.js";
+import { demoProfile } from "./sample.js";
 import { personName, pickPerson } from "./people.js";
 
-const DEFAULTS = {
-  mode: "sample", // "sample" | "live"
-  token: "", // pasted access token: fallback when OAuth sign-in isn't available
-  mcpUrl: "",
-  oauthClient: { name: "", id: "", secret: "" }, // overrides for client registration
-  tools: { company: "", person: "" },
-  me: { tier: "startup", kind: "Operator", pastEmployers: [] },
-  fadeFar: false,
-  aiMatch: true, // on-device model reads bios the rules can't (when Chrome has it)
-  budget: { approved: 10, used: 0 }, // live ZoomInfo calls allowed before asking again
-};
-const TTL_MS = 7 * 24 * 3600 * 1000;
 const MAX_CANDIDATES_LIVE = 3; // search_companies is free; only the enrich costs
-// Bump when resolution logic changes, so cached "no company" results are redone.
-const RESOLVER_V = 9;
 
 chrome.runtime.onInstalled.addListener(async () => {
   const { settings } = await chrome.storage.local.get("settings");
-  if (!settings) await chrome.storage.local.set({ settings: DEFAULTS });
+  await persist({ settings: normalizeSettings(settings) });
+  prune(chrome.storage.local).catch(() => {});
+  warmResearch().catch(() => {});
 });
 chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
 async function getSettings() {
   const { settings } = await chrome.storage.local.get("settings");
-  return {
-    ...DEFAULTS,
-    ...settings,
-    me: { ...DEFAULTS.me, ...settings?.me },
-    budget: { ...DEFAULTS.budget, ...settings?.budget },
-    oauthClient: { ...DEFAULTS.oauthClient, ...settings?.oauthClient },
-  };
+  return normalizeSettings(settings);
 }
 
 // ------------------------------------------------------------ ZoomInfo sign-in
@@ -49,9 +35,19 @@ async function getSettings() {
 async function getAuth() {
   return (await chrome.storage.local.get("auth")).auth || {};
 }
-async function setAuth(patch) {
+let authGeneration = 0;
+let refreshing = null;
+function beginSession() {
+  refreshing = null;
+  return ++authGeneration;
+}
+function checkSession(generation) {
+  if (generation !== authGeneration) throw new ZiError("auth", "The ZoomInfo connection changed.");
+}
+async function setAuth(patch, generation = authGeneration) {
   const next = { ...(await getAuth()), ...patch };
-  await chrome.storage.local.set({ auth: next });
+  checkSession(generation);
+  await persist({ auth: next });
   return next;
 }
 
@@ -87,17 +83,19 @@ async function clientFor(meta, settings) {
   const redirectUri = chrome.identity.getRedirectURL("zoominfo");
   const o = settings.oauthClient.id ? settings.oauthClient : await localClient();
   if (o.id) {
-    return { clientId: o.id, clientSecret: o.secret || "", authMethod: o.secret ? "client_secret_post" : "none", redirectUri, clientName: "(pasted)" };
+    return { clientId: o.id, clientSecret: o.secret || "", authMethod: o.secret ? "client_secret_basic" : "none", redirectUri, clientName: "(pasted)" };
   }
-  const name = o.name || oauth.DEFAULT_CLIENT_NAME;
+  const name = settings.oauthClient.name?.trim() || oauth.DEFAULT_CLIENT_NAME;
   const { client } = await getAuth();
-  if (client?.clientId && client.redirectUri === redirectUri && client.clientName === name) return client;
+  const priorDefault = !settings.oauthClient.name && client?.clientName === "X Company Context";
+  if (client?.clientId && client.redirectUri === redirectUri && (client.clientName === name || priorDefault)) return client;
   const fresh = await oauth.registerClient(fetch, meta, { redirectUri, clientName: name });
   await setAuth({ client: fresh });
   return fresh;
 }
 
 async function signIn() {
+  const generation = authGeneration;
   const settings = await getSettings();
   const meta = await oauth.discover(fetch, settings.mcpUrl || ZI_MCP_URL);
   const client = await clientFor(meta, settings);
@@ -112,10 +110,12 @@ async function signIn() {
     throw new oauth.AuthError("cancelled", `Sign-in window closed before finishing (${e?.message || e}).`);
   }
   const code = oauth.parseRedirect(redirect, state);
+  checkSession(generation);
   const tokens = oauth.tokensFrom(await oauth.exchangeCode(fetch, meta, client, { code, verifier }));
-  await setAuth({ meta, client, tokens });
-  liveClient = null;
-  await saveSettings({ mode: "live" });
+  checkSession(generation);
+  await setAuth({ meta, client, tokens }, beginSession());
+  await updateSettings(() => ({ mode: "live", token: "" }), { reset: true });
+  warmResearch().catch(() => {});
   return authStatus();
 }
 
@@ -129,22 +129,27 @@ async function allowServerTokenCalls(meta) {
 }
 
 async function signOut() {
+  const generation = beginSession();
   const { meta, client, tokens } = await getAuth();
-  if (meta) await allowServerTokenCalls(meta);
-  if (meta && client && tokens) await oauth.revoke(fetch, meta, client, tokens.refreshToken || tokens.accessToken);
-  await setAuth({ tokens: null });
-  liveClient = null;
+  await setAuth({ tokens: null }, generation);
+  await updateSettings(() => ({ mode: "sample", token: "" }), { reset: true });
+  // A failed remote revocation must never leave the browser signed in.
+  if (meta?.revocationEndpoint && client && tokens) {
+    await allowServerTokenCalls(meta).catch(() => {});
+    await oauth.revoke(fetch, meta, client, tokens.refreshToken || tokens.accessToken);
+  }
   return authStatus();
 }
 
 // Several lookups can hit an expired token at once; refresh only once.
-let refreshing = null;
 async function getAccessToken({ forceRefresh = false } = {}) {
+  const generation = authGeneration;
   const { meta, client, tokens } = await getAuth();
+  checkSession(generation);
   if (!tokens) return (await getSettings()).token || "";
   if (!forceRefresh && !oauth.needsRefresh(tokens)) return tokens.accessToken;
   if (!tokens.refreshToken) {
-    await setAuth({ tokens: null });
+    await setAuth({ tokens: null }, generation);
     throw new ZiError("auth", "ZoomInfo session expired. Sign in again.");
   }
   refreshing ??= (async () => {
@@ -152,17 +157,17 @@ async function getAccessToken({ forceRefresh = false } = {}) {
       await allowServerTokenCalls(meta);
       const json = await oauth.refresh(fetch, meta, client, tokens.refreshToken);
       const next = oauth.tokensFrom(json, tokens);
-      await setAuth({ tokens: next });
+      await setAuth({ tokens: next }, generation);
       return next.accessToken;
     } catch (e) {
       // A rejected refresh token means the session is over; a network error doesn't.
-      if (e instanceof oauth.AuthError) {
-        await setAuth({ tokens: null });
+      if (e instanceof oauth.AuthError && e.kind === "refresh") {
+        await setAuth({ tokens: null }, generation);
         throw new ZiError("auth", "ZoomInfo session expired. Sign in again.");
       }
       throw e;
     } finally {
-      refreshing = null;
+      if (generation === authGeneration) refreshing = null;
     }
   })();
   return refreshing;
@@ -214,7 +219,7 @@ async function aiDomain(name, context) {
   if (hit && Date.now() - hit.at < TTL_MS) return hit.answer;
   const answer = await askOffscreen("domain", { name, context });
   // A timeout also comes back null; only keep real answers.
-  if (answer) await chrome.storage.local.set({ [key]: { answer, at: Date.now() } });
+  if (answer) await persist({ [key]: { answer, at: Date.now() } });
   return answer;
 }
 const hash = (s) => [...String(s || "")].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 0).toString(36);
@@ -227,48 +232,115 @@ function zoomInfoFor(settings) {
   if (settings.mode !== "live") return createZoomInfo(settings);
   const key = `${settings.mcpUrl}|${JSON.stringify(settings.tools)}`;
   if (!liveClient || key !== liveKey) {
-    liveClient = createZoomInfo({ ...settings, getToken: getAccessToken });
+    const client = createZoomInfo({ ...settings, getToken: async options => {
+      if (client !== liveClient) return "";
+      const token = await getAccessToken(options);
+      return client === liveClient ? token : "";
+    } });
+    liveClient = client;
     liveKey = key;
   }
   return liveClient;
 }
-async function saveSettings(patch) {
-  const s = { ...(await getSettings()), ...patch };
-  await chrome.storage.local.set({ settings: s });
-  return s;
+// Serialize preference saves and reservations, including changes from other tabs.
+let settingsQueue = Promise.resolve();
+function updateSettings(change, { reset = false } = {}) {
+  const write = settingsQueue.then(async () => {
+    const prev = await getSettings();
+    const patch = change(prev);
+    if (!patch) return null;
+    const next = normalizeSettings({ ...prev, ...patch });
+    const clear = reset || next.token !== prev.token || next.mcpUrl !== prev.mcpUrl;
+    if (clear || next.mode !== prev.mode) {
+      liveClient = null;
+      reports.clear();
+      inflight.clear();
+    }
+    if (clear) {
+      await clearCache();
+      // Also notifies tabs when no completed lookup existed to remove.
+      next.lookupRevision = (prev.lookupRevision || 0) + 1;
+    }
+    await persist({ settings: next });
+    return next;
+  });
+  settingsQueue = write.catch(() => {});
+  return write;
 }
-
-// Counts one live call against the budget, or refuses.
-async function spend(settings) {
-  if (settings.mode !== "live") return true;
-  const s = await getSettings();
-  if (s.budget.used >= s.budget.approved) return false;
-  await saveSettings({ budget: { ...s.budget, used: s.budget.used + 1 } });
-  return true;
+function saveSettings(patch, expectedIcps) {
+  return updateSettings(s => {
+    // Compare inside the queue. A second tab may have saved its list between
+    // the first tab's storage event and this write.
+    if (patch.icps && expectedIcps && !globalThis.LinkedXModel.sameProfiles(expectedIcps, s.icps)) return null;
+    return {
+      ...patch,
+      ...(patch.me ? { me: { ...s.me, ...patch.me }, stageChosen: !!(patch.me.tier ?? s.me.tier) } : {}),
+    };
+  });
+}
+function reserveRequest() {
+  return updateSettings(s => {
+    if (s.mode !== "live" || s.budget.used >= s.budget.approved) return null;
+    return { budget: { ...s.budget, used: s.budget.used + 1 } };
+  });
 }
 
 const inflight = new Map();
+async function lookupSettings() {
+  await settingsQueue;
+  return getSettings();
+}
 
-async function sizeProfile(profile, { force = false } = {}) {
+function coversProfile(previous, next) {
+  if (!previous || (next.complete && !previous.complete)) return false;
+  const evidence = globalThis.LinkedXModel.profileEvidence;
+  if (!!previous.complete === !!next.complete && evidence(previous) !== evidence(next)) return false;
+  if (!next.complete && next.affiliation?.handle && previous.affiliation?.handle !== next.affiliation.handle) return false;
+  return Object.entries(next.linked || {}).every(([handle, linked]) =>
+    previous.linked?.[handle] && evidence(previous.linked[handle]) === evidence(linked));
+}
+
+async function sizeProfile(profile, options) {
+  const r = await resolveCached(profile, options);
+  if (r?.mode === "live" && r.company?.id) {
+    const key = "report:" + r.company.id + ":overview";
+    const cached = (await chrome.storage.local.get(key))[key];
+    if (cached?.company && freshReport(cached)) {
+      const company = { ...r.company, ...cached.company, matchAmbiguous:r.company.matchAmbiguous };
+      return { ...r, company, badge:badgeFor(company,(await getSettings()).me) };
+    }
+  }
+  return r;
+}
+
+async function resolveCached(profile, { force = false } = {}) {
   const key = `p:${profile.handle.toLowerCase()}`;
-  const settings = await getSettings();
+  const settings = await lookupSettings();
+  const zi = zoomInfoFor(settings);
+  profile = await expandShortLinks(profile);
   if (!force) {
     const cached = (await chrome.storage.local.get(key))[key];
     // Reuse only results from this resolver, and never one made from less
     // profile data than we have now (a name only, before the bio arrived).
-    const fresh = cached && cached.v === RESOLVER_V && Date.now() - cached.at < TTL_MS && cached.mode === settings.mode;
-    const asGood = cached && (cached.profile?.complete || !profile.complete) &&
-      (Object.keys(cached.profile?.linked || {}).length >= Object.keys(profile.linked || {}).length);
-    if (fresh && asGood) {
+    const fresh = freshProfile(cached) && cached.mode === settings.mode;
+    if (fresh && coversProfile(cached.profile, profile)) {
       // Relevance depends on the reader's settings, so recompute it.
       if (cached.company) cached.badge = badgeFor(cached.company, settings.me);
       return cached;
     }
   }
-  if (inflight.has(key)) return inflight.get(key);
-  const p = resolve(profile, settings).finally(() => inflight.delete(key));
-  inflight.set(key, p);
-  return p;
+  if (zi.mode === "live" && zi !== liveClient) return { error: "The connection changed." };
+  const requestKey = settings.mode + ":" + key;
+  // Order competing requests for the same handle. A new bio must win even
+  // if an older tab's lookup takes longer, while identical lookups coalesce.
+  const running = inflight.get(requestKey);
+  if (running && coversProfile(running.profile, profile)) return running.promise;
+  const entry = { profile };
+  entry.promise = (running ? running.promise.catch(() => {}) : Promise.resolve())
+    .then(() => resolve(profile, settings, zi))
+    .finally(() => { if (inflight.get(requestKey) === entry) inflight.delete(requestKey); });
+  inflight.set(requestKey, entry);
+  return entry.promise;
 }
 
 // X shows links as t.co short links. The real domain behind them is often the
@@ -278,7 +350,7 @@ const TCO = /https?:\/\/t\.co\/[A-Za-z0-9]+/g;
 async function unshorten(url) {
   const key = `t:${url}`;
   const hit = (await chrome.storage.local.get(key))[key];
-  if (hit) return hit.to;
+  if (hit?.at && Date.now() - hit.at < TTL_MS) return hit.to;
   let to = null;
   try {
     const ctrl = new AbortController();
@@ -291,7 +363,7 @@ async function unshorten(url) {
       to = /<title>(https?:\/\/[^<\s]+)<\/title>/i.exec(html)?.[1] || /URL=(https?:\/\/[^"'\s>]+)/i.exec(html)?.[1] || null;
     }
   } catch { /* leave it short */ }
-  if (to) await chrome.storage.local.set({ [key]: { to, at: Date.now() } });
+  if (to) await persist({ [key]: { to, at: Date.now() } });
   return to;
 }
 
@@ -308,9 +380,39 @@ async function expandShortLinks(profile) {
   return { ...profile, website: swap(profile.website), bio: swap(profile.bio), ...(profile.linked ? { linked: linkedOut } : {}) };
 }
 
-async function resolve(profile, settings) {
-  profile = await expandShortLinks(profile);
-  const zi = zoomInfoFor(settings);
+// Share only the underlying search. Whether that result agrees with the
+// author's website is a separate, per-profile decision.
+const companySearches = new WeakMap();
+function searchCompany(zi, candidate, key) {
+  if (!companySearches.has(zi)) companySearches.set(zi, new Map());
+  const queue = companySearches.get(zi);
+  if (queue.has(key)) return queue.get(key);
+  const request = (async () => {
+    const hit = (await chrome.storage.local.get(key))[key];
+    if (hit && Date.now() - hit.cachedAt < TTL_MS) return { company: hit.company, cached: true };
+    let company = await zi.lookupCompany(candidate);
+    let classification;
+    if (company?.id && zi.classifyCompany && !company.matchAmbiguous) {
+      try {
+        const k = await zi.classifyCompany(company);
+        if (k) {
+          company = { ...company, kind: k.kind };
+          classification = "Business type from ZoomInfo industry filters · " + k.kind;
+        }
+      } catch {
+        classification = "ZoomInfo’s industry filters were unavailable.";
+      }
+    }
+    if (zi.mode !== "live" || zi === liveClient) {
+      await persist({ [key]: { company, cachedAt: Date.now() } });
+    }
+    return { company, classification };
+  })().finally(() => queue.delete(key));
+  queue.set(key, request);
+  return request;
+}
+
+async function resolve(profile, settings, zi) {
   let candidates = companyCandidates(profile);
   const steps = [];
   const out = { v: RESOLVER_V, handle: profile.handle, profile, mode: settings.mode, candidates, steps, at: Date.now() };
@@ -346,31 +448,13 @@ async function resolve(profile, settings) {
   }
 
   async function lookup(c) {
-    const companyKey = `c${RESOLVER_V}:${settings.mode}:${c.kind}:${c.value.toLowerCase()}`;
-    const cached = (await chrome.storage.local.get(companyKey))[companyKey];
-    if (cached && Date.now() - cached.cachedAt < TTL_MS) {
-      steps.push({ text: `${c.source} → "${c.value}" → cached ${cached.company ? cached.company.name : "no match"}` });
-      if (c.kind === "domain" && !cached.company) missedDomains.add(rootDomain(c.value));
-      return vetConflict(c, cached.company);
-    }
-    let company = await zi.lookupCompany(c); // free search
-    company = vetConflict(c, company);
-    // Business kind (agency/investor/media) from free industry-filtered searches.
-    if (company?.id && zi.classifyCompany) {
-      try {
-        const k = await zi.classifyCompany(company);
-        if (k) {
-          company = { ...company, kind: k.kind };
-          steps.push({ text: `${company.name} is ${k.kind === "Operator" ? "not an agency, investor or media company" : `a ${k.kind.toLowerCase()}`} (ZoomInfo industry filter, free)` });
-        }
-      } catch (e) {
-        steps.push({ text: `Couldn't check ${company.name}'s industry: ${e.message}` });
-      }
-    }
+    const kind = c.strict ? "strict-" + c.kind : c.kind;
+    const companyKey = `c${RESOLVER_V}:${settings.mode}:${kind}:${c.value.toLowerCase()}`;
+    const { company, cached, classification } = await searchCompany(zi, c, companyKey);
     if (c.kind === "domain" && !company) missedDomains.add(rootDomain(c.value));
-    await chrome.storage.local.set({ [companyKey]: { company, cachedAt: Date.now() } });
-    steps.push({ text: `${c.source} → "${c.value}" → ${company ? `${company.name}${company.matchScore != null ? ` (match ${Math.round(company.matchScore * 100)}%)` : ""}` : "no close ZoomInfo match"}` });
-    return company;
+    steps.push({ text: `${c.source} → "${c.value}" → ${cached ? "cached " : ""}${company?.name || "no close ZoomInfo match"}` });
+    if (classification) steps.push({ text: classification });
+    return vetConflict(c, company);
   }
 
   // Nothing in the profile led to a ZoomInfo company: look the author up as
@@ -379,13 +463,7 @@ async function resolve(profile, settings) {
   async function findByPerson() {
     const fullName = personName(profile);
     if (!fullName || !zi.searchPeople) return false;
-    let people, total;
-    try {
-      ({ people, total } = await zi.searchPeople({ fullName }));
-    } catch (e) {
-      steps.push({ text: `ZoomInfo person search failed: ${e.message}` });
-      return false;
-    }
+    const { people, total } = await zi.searchPeople({ fullName });
     const pick = pickPerson(profile, candidates, people, total);
     if (pick.reject) {
       steps.push({ text: `ZoomInfo person search for "${fullName}": ${pick.reject}` });
@@ -471,50 +549,47 @@ async function resolve(profile, settings) {
   try {
     if (!candidates.some((c) => c.confidence >= 0.6)) await askAi();
     if (!candidates.length) {
-      if (await findByPerson()) return store(out);
+      if (await findByPerson()) return store(out, zi);
       out.status = "anonymous";
       if (TCO.test(`${profile.website} ${profile.bio}`)) steps.push({ text: "Some t.co links couldn't be unwrapped." });
       TCO.lastIndex = 0;
       steps.push({ text: profile.complete
         ? "Nothing in the profile points to a company (no website, affiliation or employer in bio)."
         : "Only the name was available (X's profile data didn't load), so there was nothing to match." });
-      return store(out);
+      return store(out, zi);
     }
     if (await tryAll(candidates)) {
       await checkKnownDomain();
-      return store(out);
+      return store(out, zi);
     }
     // The rules' guesses all missed: let the model read the profile, then try its answer.
     if (!aiAsked) {
       const extra = await askAi();
       if (extra.length && (await tryAll(extra))) {
         await checkKnownDomain();
-        return store(out);
+        return store(out, zi);
       }
     }
+    if (await findByPerson()) return store(out, zi);
+    out.status = "unmatched";
+    return store(out, zi);
   } catch (e) {
-    out.status = "error";
+    out.status = e.kind === "access" ? "unavailable" : "error";
+    if (e.retryAt) out.retryAt = e.retryAt;
     out.error = e instanceof ZiError ? e.message : String(e);
     steps.push({ text: `ZoomInfo error: ${out.error}` });
     return out;
   }
-  try {
-    if (await findByPerson()) return store(out);
-  } catch (e) {
-    steps.push({ text: `ZoomInfo person search failed: ${e.message}` });
-  }
-  out.status = "unmatched";
-  return store(out);
 }
 
 // Lookups finish concurrently; serialize the read-modify-write of `recent`.
 let recentChain = Promise.resolve();
-async function store(result) {
-  await chrome.storage.local.set({ [`p:${result.handle.toLowerCase()}`]: result });
-  recentChain = recentChain.then(async () => {
-    const { recent = [] } = await chrome.storage.local.get("recent");
+async function store(result, zi) {
+  recentChain = recentChain.catch(() => {}).then(async () => {
+    const { recent = [], settings } = await chrome.storage.local.get(["recent", "settings"]);
+    if (result.mode !== (settings?.mode || "sample") || (zi.mode === "live" && zi !== liveClient)) return;
     const next = [result.handle, ...recent.filter((h) => h.toLowerCase() !== result.handle.toLowerCase())].slice(0, 50);
-    await chrome.storage.local.set({ recent: next });
+    await persist({ [`p:${result.handle.toLowerCase()}`]: result, recent: next });
   });
   await recentChain;
   return result;
@@ -524,64 +599,192 @@ async function lookupPerson(handle) {
   const key = `p:${handle.toLowerCase()}`;
   const r = (await chrome.storage.local.get(key))[key];
   if (!r?.company) return { error: "Size the company first." };
-  if (r.person) return r;
   const settings = await getSettings();
+  if (r.mode !== settings.mode) return { error: "Data source changed." };
+  if (!globalThis.LinkedXModel.identified(r) || !r.company.id || !personName(r.profile)) {
+    return { person: null, personStatus: "unavailable" };
+  }
+  if (r.person) return r;
   try {
     // Free: the contact search returns title and employer, no credit needed.
     const zi = zoomInfoFor(settings);
-    const fullName = personName(r.profile) || r.profile.name || handle;
-    const { people } = await zi.searchPeople({ fullName, companyId: r.company.id });
-    const p = people.find((x) => !r.company.id || x.companyId === String(r.company.id)) || null;
+    const fullName = personName(r.profile);
+    const { people, total } = await zi.searchPeople({ fullName, companyId: r.company.id });
+    const clean = name => name.toLowerCase().normalize("NFKD").replace(/[^\p{L}]/gu,"");
+    const same = people.filter(x => x.companyId === String(r.company.id) && clean(x.name) === clean(fullName));
+    const p = same.length === 1 && !(total > people.length) ? same[0] : null;
     r.person = p ? { name: p.name, title: p.title, provenance: p.provenance } : null;
     r.personStatus = r.person ? "found" : "not-found";
+    delete r.personError;
+    delete r.retryAt;
   } catch (e) {
-    r.personStatus = "error";
+    r.personStatus = e.kind === "access" ? "unavailable" : "error";
     r.personError = e.message;
+    r.retryAt = e.retryAt;
   }
-  await chrome.storage.local.set({ [key]: r });
+  const latest = (await chrome.storage.local.get(key))[key];
+  if (latest?.at !== r.at || latest.mode !== r.mode) return { error: "Company changed." };
+  await persist({ [key]: r });
   return r;
 }
 
-async function clearCache() {
-  const all = await chrome.storage.local.get(null);
-  await chrome.storage.local.remove(Object.keys(all).filter((k) => /^(p|c\d*|d):/.test(k) || k === "recent"));
+const reports = new Map();
+const reportKinds = ["overview", "leaders", "news", "intent", "growth"];
+const reportKey = (id, kind) => "report:" + id + ":" + kind;
+
+async function warmResearch(refresh = false) {
+  const s = await lookupSettings();
+  if (s.mode !== "live" || (!s.token && !(await getAuth()).tokens)) return;
+  // This is discovery only. No report or enrichment is requested here.
+  const tools = await zoomInfoFor(s).listTools({ refresh });
+  const free = name => toolCredits(tools.find(tool => tool.name === name)) === 0;
+  return { companies: free("search_companies"), titles: free("search_contacts") };
+}
+chrome.runtime.onStartup?.addListener(() => {
+  warmResearch().catch(() => {});
+  prune(chrome.storage.local).catch(() => {});
+});
+
+async function availableReports(companyId, refresh = false) {
+  const settings = await lookupSettings();
+  if (settings.mode !== "live" || !companyId) return { options: {}, cached: {} };
+  const zi = zoomInfoFor(settings);
+  const ids = reportKinds.map(kind => reportKey(companyId, kind));
+  const store = await chrome.storage.local.get(ids);
+  const cached = {};
+  for (const [i, key] of ids.entries()) if (freshReport(store[key])) cached[reportKinds[i]] = store[key];
+  try {
+    const tools = await zi.listTools({ refresh });
+    return { options: reportOptions(tools, { id: companyId }), cached };
+  } catch (error) {
+    return { options: {}, cached, error: error.message, retryAt: error.retryAt };
+  }
+}
+
+async function companyReport({ handle, kind, companyId, approvedCost }) {
+  if (!reportKinds.includes(kind)) return { error: "Unknown report." };
+  const settings = await lookupSettings();
+  const key = "p:" + handle.toLowerCase();
+  const r = (await chrome.storage.local.get(key))[key];
+  if (!r?.company?.id || r.mode !== settings.mode) return { error: "Open this author in your current feed first." };
+  const company = r.company;
+  if (String(company.id) !== String(companyId)) return { error: "This author’s company changed. Reopen their profile." };
+  if (!globalThis.LinkedXModel.identified(r)) return { error: "Confirm the employer before running research." };
+  if (settings.mode !== "live") return { unavailable: true };
+
+  const zi = zoomInfoFor(settings);
+  const id = reportKey(company.id, kind);
+  const cached = (await chrome.storage.local.get(id))[id];
+  if (freshReport(cached)) return cached;
+  // A report is an explicit action. Check its current price against what
+  // the reader reviewed, even if discovery was cached when the drawer opened.
+  const tools = await zi.listTools({ refresh: true });
+  const option = reportOptions(tools, company)[kind];
+  if (!option) return { unavailable: true };
+  if (option.credits !== 0 && option.credits !== approvedCost) return { error: "Review the credit cost before continuing.", review: true };
+  if (reports.has(id)) return reports.get(id);
+
+  const work = (async () => {
+    const latest = (await chrome.storage.local.get(key))[key];
+    if (zi !== liveClient || latest?.company?.id !== company.id || !globalThis.LinkedXModel.identified(latest)) {
+      return { error: "The company or account changed. Reopen this profile." };
+    }
+    if (option.credits !== 0 && !await reserveRequest()) {
+      return { error: "Research limit reached. Review your allowance in the side panel.", limit: true };
+    }
+    const tool = tools.find(t => t.name === option.source);
+    let report;
+    if (kind === "overview") {
+      const detail = await zi.enrichCompany(company, requestFor(tool, company, kind));
+      if (!detail || String(detail.id) !== String(company.id)) return { error: "ZoomInfo returned no details for this company." };
+      const facts = Object.fromEntries(Object.entries(detail).filter(([, v]) => v != null && v !== "" && (!Array.isArray(v) || v.length)));
+      // Cache company facts, never an author's affiliation confidence.
+      const { matchAmbiguous, matchScore, ...base } = company;
+      report = { company: { ...base, ...facts }, source: option.source };
+    } else report = await research(zi, company, kind, tool);
+    const current = await getSettings();
+    if (zi !== liveClient || current.mode !== "live") return { error: "Data source changed." };
+    if (report.company) report.badge = badgeFor(report.company, current.me);
+    if (!report.unavailable) {
+      report.at = Date.now();
+      await persist({ [id]: report });
+    }
+    return report;
+  })().finally(() => { if (reports.get(id) === work) reports.delete(id); });
+  reports.set(id, work);
+  return work;
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   (async () => {
+    const feed = !!sender.tab && !sender.url?.startsWith("chrome-extension://");
+    const demo = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/demo\//.test(sender.url ?? "");
+    if (demo && msg.type === "size") return demoProfile(msg.profile, await getSettings());
+    if (demo && ["person", "company:report", "company:options", "research:warm"].includes(msg.type)) return { unavailable: true };
     switch (msg.type) {
+      case "company:options":
+        return availableReports(msg.companyId, msg.refresh);
+      case "research:warm":
+        try {
+          return { ok: true, access: await warmResearch(msg.refresh) };
+        } catch (e) {
+          return { ok: false, access: { error: e.kind || "network", companies: false, titles: false, retryAt: e.retryAt } };
+        }
+      case "company:report":
+        return companyReport(msg);
       case "size":
         return sizeProfile(msg.profile, { force: msg.force });
       case "person":
         return lookupPerson(msg.handle);
       case "focus":
-        await chrome.storage.session.set({ focus: msg.handle });
-        if (sender.tab?.id != null) await chrome.sidePanel.open({ tabId: sender.tab.id }).catch(() => {});
+        // Keep panel.open within the original user gesture.
+        await Promise.all([chrome.storage.session.set({ focus: msg.handle }),
+          sender.tab?.id == null ? null : chrome.sidePanel.open({ tabId: sender.tab.id })]);
         return { ok: true };
+      case "panel:open": {
+        const section = msg.section === "allowance" ? "allowance" : "account";
+        await Promise.all([chrome.storage.session.set({ panelSection: section }),
+          sender.tab?.id == null ? null : chrome.sidePanel.open({ tabId: sender.tab.id })]);
+        return { ok: true };
+      }
       case "settings:get":
-        return getSettings();
-      case "settings:set":
-        return saveSettings(msg.patch);
+        return feed ? feedSettings(await getSettings()) : getSettings();
+      case "settings:set": {
+        const patch = feed ? Object.fromEntries(Object.entries(msg.patch).filter(([k]) =>
+          ["icps", "feedFilter", "setupDismissed", "me", "skin"].includes(k))) : msg.patch;
+        const next = await saveSettings(patch, msg.expectedIcps);
+        if (!next) return { conflict: true, current: feedSettings(await getSettings()) };
+        return feed ? feedSettings(next) : next;
+      }
       case "budget:approve": {
-        const s = await getSettings();
-        return saveSettings({ budget: { approved: s.budget.used + msg.extra, used: s.budget.used } });
+        if (!Number.isSafeInteger(msg.extra) || msg.extra < 1) return { error: "Choose a positive allowance." };
+        return updateSettings(s => ({ budget: { ...s.budget, approved: s.budget.used + msg.extra } }));
       }
       case "tools:list":
         return zoomInfoFor({ ...(await getSettings()), mode: "live" }).listTools();
       case "ai:status":
         return { availability: await llmAvailability(), enabled: (await getSettings()).aiMatch };
-      case "auth:status":
-        return authStatus();
+      case "auth:status": {
+        const status = await authStatus();
+        return feed ? { signedIn: status.signedIn, pastedToken: status.pastedToken } : status;
+      }
+      case "auth:live": {
+        const auth = await authStatus();
+        if (!auth.signedIn && !auth.pastedToken) return { error: "Sign in with ZoomInfo to resume." };
+        await saveSettings({ mode: "live" });
+        warmResearch().catch(() => {});
+        return { ok: true };
+      }
       case "auth:signin":
         return signIn().catch((e) => ({ ...e, error: e.message, kind: e.kind }));
       case "auth:signout":
         return signOut();
       case "cache:clear":
-        await clearCache();
+        await updateSettings(() => ({}), { reset: true });
         return { ok: true };
       default:
         return { error: `unknown message ${msg.type}` };
     }
-  })().then(reply, (e) => reply({ error: String(e?.message || e) }));
+  })().then(reply, (e) => reply({ error: String(e?.message || e), ...(e?.retryAt ? { retryAt:e.retryAt } : {}) }));
   return true;
 });

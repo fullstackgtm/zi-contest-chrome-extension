@@ -43,3 +43,31 @@ test("normalizePeople reads search_contacts rows", () => {
   const payload = { data: [{ attributes: { company: { id: 370887606, name: "Atlan" }, firstName: "Prukalpa", lastName: "Sankar", jobTitle: "Co-Founder", contactAccuracyScore: 96 }, id: "3819660099", type: "Contact" }], meta: { totalResults: 1 } };
   assert.deepEqual(normalizePeople(payload), [{ id: "3819660099", name: "Prukalpa Sankar", title: "Co-Founder", companyId: "370887606", companyName: "Atlan", accuracy: 96 }]);
 });
+
+test("an employer clue cannot select a different person or disambiguate two namesakes there",()=>{
+  const p = { name:"Jane Doe",bio:"Founder at Northwind",website:"northwind.io" };
+  const candidate = {name:"Janet Doe",companyName:"Northwind",title:"Founder"};
+  assert.ok(pickPerson(p,[],[candidate]).reject);
+  assert.ok(pickPerson(p,[],[{...candidate,name:p.name},{...candidate,name:p.name,title:"VP"}]).reject);
+});
+test("company clues respect word boundaries, current roles, and corporate suffixes", () => {
+  const person = { name: "Jane Doe", companyName: "Apple Inc.", title: "CEO" };
+  const check = (bio, extra) => {
+    const profile = { name: person.name, bio, ...extra };
+    return pickPerson(profile, companyCandidates(profile), [person], 2);
+  };
+  assert.ok(check("Designer at Pineapple", { website: "pineapple.com" }).reject);
+  assert.ok(check("Designer at Applebee's", { website: "applebees.com" }).reject);
+  assert.ok(check("Former CEO at Apple").reject);
+  assert.ok(check("Previously @apple", { linked: { apple: { name: "Apple", website: "apple.com" } } }).reject);
+  assert.equal(check("Previously @zoo. Now CEO at Apple").person, person);
+  assert.equal(check("CEO", { website: "apple.com" }).person, person);
+});
+
+test("former employers stay low confidence even when a bio includes their URL", () => {
+  for (const bio of ["Former CEO at Apple", "Previously CEO @apple", "Ex-employee at apple.com", "Former CTO of @apple"]) {
+    const list = companyCandidates({ handle: "example", bio, linked: { apple: { website: "https://apple.com" } } });
+    assert.ok(list.length, bio);
+    assert.ok(list.every(c => c.confidence < 0.6 && c.source.includes("past")), JSON.stringify(list));
+  }
+});
