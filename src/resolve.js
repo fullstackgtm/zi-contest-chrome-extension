@@ -45,11 +45,20 @@ export function isPersonalHost(host) {
   return PERSONAL_HOSTS.has(host) || PERSONAL_HOSTS.has(root);
 }
 
+const pastWord = /\b(?:prev(?:ious(?:ly)?)?|former(?:ly)?|ex|retired|alum(?:ni)?|used to work)\b/i;
+const currentClause = /[|;\n•·]|[.!?,]\s+|\b(?:now|currently|today)\b/i;
+function pastAt(bio, index) {
+  return pastWord.test(bio.slice(Math.max(0, index - 90), index).split(currentClause).at(-1));
+}
+export function currentBio(bio) {
+  return String(bio || "").split(currentClause).map(part => part.split(pastWord)[0]).join(" ");
+}
+
 // Domains written inline in the bio ("building acme.dev").
 function bioDomains(bio) {
   const out = [];
   const re = /\b((?:https?:\/\/)?(?:[a-z0-9-]+\.)+(?:com|io|ai|co|dev|app|so|xyz|net|org|tech|cloud|inc|vc|agency|studio|uk|de|fr)\b)(?:\/\S*)?/gi;
-  for (const m of bio.matchAll(re)) out.push(m[1]);
+  for (const m of bio.matchAll(re)) out.push({ url: m[1], past: pastAt(bio, m.index) });
   return out;
 }
 
@@ -61,7 +70,7 @@ function bioMentions(bio) {
     const role = (m[1] || "").toLowerCase();
     const raw = m[0];
     if (!raw.includes("@") && !role) continue; // plain "at" needs a role word
-    const past = /^(prev|ex|formerly)$/.test(role) || /\b(prev|ex|formerly)\b[^@]{0,12}$/i.test(bio.slice(0, m.index + 1));
+    const past = pastWord.test(role) || pastAt(bio, m.index + 1);
     out.push({ handle: m[2], role, past });
   }
   return out;
@@ -80,7 +89,7 @@ function bioAtNames(bio) {
       words.push(w.replace(/[.,;:!]+$/, ""));
       if (/[.,;:!]$/.test(w)) break;
     }
-    if (words.length) out.push({ name: words.join(" "), role, past: /^(prev|ex|formerly)$/.test(role) });
+    if (words.length) out.push({ name: words.join(" "), role, past: pastWord.test(role) || pastAt(bio, m.index) });
   }
   return out;
 }
@@ -187,10 +196,10 @@ export function companyCandidates(profile) {
     add({ kind: "name", value: n.name, confidence: n.past ? 0.3 : 0.7, source: n.past ? "Bio role (past)" : "Bio role",
       evidence: `Bio: "${snippet(bio, n.name)}"` });
   }
-  for (const d of bioDomains(bio)) {
+  for (const { url: d, past } of bioDomains(bio)) {
     const host = hostOf(d);
     if (host && !isPersonalHost(host)) {
-      add({ kind: "domain", value: rootDomain(host), confidence: 0.65, source: "Domain in bio",
+      add({ kind: "domain", value: rootDomain(host), confidence: past ? 0.3 : 0.65, source: past ? "Domain in bio (past)" : "Domain in bio",
         evidence: `Bio: "${snippet(bio, d)}"` });
     }
   }

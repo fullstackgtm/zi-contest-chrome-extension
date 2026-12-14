@@ -1,0 +1,171 @@
+/* Native <dialog> keeps keyboard focus inside the drawer and makes X inert. */
+html:has(.zic-dialog[open]) { overflow: hidden !important; }
+.zic-dialog {
+  position: fixed; inset: 0 0 0 auto; padding: 0; margin: 0;
+  border: 0; border-left: 1px solid var(--lx-line); border-radius: 0;
+  width: min(100%, 478px); max-width: 100%; height: 100dvh; max-height: 100dvh;
+  overflow: hidden; color: var(--lx-ink); background: var(--lx-paper); font-size: 15px;
+  --pad: 24px;
+}
+.zic-dialog[open] { display: flex; flex-direction: column; }
+.zic-dialog::backdrop { background: rgb(12 25 37 / 36%); }
+@media (prefers-reduced-motion: no-preference) {
+  .zic-dialog[open] { animation: lx-arrive 180ms ease-out; }
+  @keyframes lx-arrive { from { transform: translateX(28px); opacity: .75; } }
+}
+.zic-dialog > header {
+  flex: none; display: flex; gap: 8px; align-items: center; min-height: var(--lx-bar);
+  border-bottom: 1px solid var(--lx-line); padding: 8px calc(var(--pad) - 10px) 8px var(--pad);
+}
+.zic-dialog > header [data-back] { margin-left: -10px; }
+.zic-dialog h2 { flex: 1; font-size: 21px; line-height: 1.3; font-weight: 650; outline: none; }
+.zic-dialog h3 { font-size: 19px; font-weight: 650; line-height: 1.35; text-wrap: pretty; }
+.zic-dialog .lx-name { font-size: 24px; font-weight: 680; line-height: 1.25; }
+.zic-dialog .lx-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scroll-padding-block: 16px 132px; }
+.zic-dialog section { padding: 22px var(--pad); }
+.zic-dialog section + section { border-top: 1px solid var(--lx-line); }
+.zic-dialog .lx-heading, .zic-dialog .lx-line, .zic-dialog .lx-identity-head, .lx-report-heading, .lx-proof-title {
+  display: flex; align-items: center; gap: 12px; justify-content: space-between;
+}
+.zic-dialog .lx-heading { margin-bottom: 6px; flex-wrap: wrap; }
+.zic-dialog .lx-heading .lx-link { flex: none; }
+.zic-dialog .lx-identity-head { justify-content: flex-start; gap: 16px; }
+.zic-dialog .lx-identity-head small { margin-top: 3px; font-size: 14px; }
+.zic-dialog .lx-role { font-size: 17px; margin-top: 16px; }
+.zic-dialog .lx-bio { white-space: pre-line; margin-top: 16px; }
+.zic-dialog p { text-wrap: pretty; }
+.zic-dialog :is(h3, .lx-heading, p, small, .zic-result, .zic-options) + p { margin-top: 10px; }
+.zic-dialog .zic-muted, .zic-dialog .lx-intro { font-size: 14px; }
+.zic-dialog .zic-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 16px; }
+.zic-dialog .zic-options:empty { display: none; }
+.zic-dialog .lx-message:not(:empty), .zic-dialog .lx-guard {
+  flex: none; padding: 10px var(--pad); color: var(--lx-ink); background: var(--lx-soft); font-size: 14px; line-height: 1.5;
+}
+.zic-dialog .lx-guard button { display: inline-flex; margin-right: 12px; min-height: 32px; align-items: center; color: var(--lx-blue); font-weight: 600; }
+.zic-dialog [role=alert]:not(:empty) { color: var(--lx-error); margin: 8px 0; font-size: 14px; }
+.zic-dialog [aria-invalid=true] { outline: 2px solid var(--lx-error); }
+
+.lx-tabs {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; padding-inline: var(--pad);
+  background: var(--lx-paper); border-bottom: 1px solid var(--lx-line);
+}
+.zic-dialog .lx-tabs button {
+  display: inline-flex; align-items: center; gap: 4px; padding: 4px 0 2px; min-height: 45px;
+  border-bottom: 2px solid transparent; color: var(--lx-muted); font-size: 14px; font-weight: 600;
+}
+.zic-dialog .lx-tabs button span { font-size: 13px; font-weight: 500; }
+.zic-dialog .lx-tabs [aria-pressed=true] { color: var(--lx-blue); border-color: currentColor; }
+.zic-dialog .lx-tabs button:hover { color: var(--lx-blue); }
+.zic-dialog .lx-search { display: flex; align-items: center; position: relative; }
+.zic-dialog .lx-search svg { position: absolute; left: 13px; color: var(--lx-muted); }
+.zic-dialog .lx-search input { padding-left: 39px; }
+.zic-dialog .lx-caption { margin: 10px 0; }
+.zic-dialog .zic-results { margin-block: 12px; }
+.zic-dialog .zic-result, .zic-dialog .lx-post {
+  display: flex; align-items: center; width: 100%; min-height: 52px;
+  gap: 12px; padding-block: 14px; line-height: 1.38;
+}
+.zic-dialog .zic-result > span:not(.lx-avatar), .zic-dialog .lx-post > span { flex: 1; }
+.zic-dialog .zic-result > svg { color: var(--lx-muted); }
+.zic-dialog .zic-result strong { font-weight: 620; }
+.zic-dialog .zic-result small { font-size: 14px; margin-top: 2px; }
+.zic-dialog .zic-result + .zic-result, .zic-dialog .lx-post + .lx-post { border-top: 1px solid var(--lx-line); }
+.zic-dialog .zic-result:hover :is(strong, svg), .zic-dialog .lx-post:hover, .zic-dialog .lx-menu > :hover { color: var(--lx-blue); }
+.zic-dialog .zic-result:hover strong { text-decoration: underline; text-underline-offset: 2px; }
+.zic-dialog .lx-post { align-items: baseline; font-size: 14px; }
+.zic-dialog .lx-empty { padding-block: 24px; text-wrap: pretty; }
+.zic-dialog .lx-empty p { margin-block: 6px; }
+.zic-dialog .lx-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; margin-top: 12px; }
+.zic-dialog .lx-menu :is(a, button) { display: flex; align-items: center; min-height: 42px; font-weight: 550; }
+.zic-dialog .lx-facts { margin-top: 18px; border-block: 1px solid var(--lx-line); padding-block: 8px; }
+.lx-facts > div { display: flex; justify-content: space-between; gap: 18px; padding-block: 7px; }
+.lx-facts dt { color: var(--lx-muted); flex: none; }
+.lx-facts dd { font-weight: 600; text-align: right; }
+.zic-dialog .lx-company > :is(p, h3, small) + :is(p, small, a) { margin-top: 8px; }
+
+.lx-report, .lx-proof { padding: 14px 0; }
+.lx-report + .lx-report, .lx-proof + .lx-proof { border-top: 1px solid var(--lx-line); }
+.lx-report:last-child, .lx-proof:last-child { padding-bottom: 0; }
+.lx-report-heading small { margin-top: 3px; }
+.zic-dialog .lx-report-heading .lx-button { flex: none; max-width: 46%; font-size: 14px; padding-inline: 12px; }
+.zic-dialog .lx-report p { margin-top: 12px; font-size: 14px; }
+.zic-dialog #lx-cost:focus-visible, .zic-dialog .lx-report:focus-visible { outline: 2px solid var(--lx-blue); outline-offset: 3px; }
+.lx-report-row { margin-top: 12px; font-size: 14px; line-height: 1.55; }
+.lx-proof-title { margin-bottom: 5px; }
+.lx-proof-title > span { font-size: 14px; font-weight: 600; color: var(--lx-muted); }
+.lx-proof [data-fits=true], .lx-proof [data-pass=true] { color: var(--lx-good); }
+.lx-proof ul { list-style: none; }
+.lx-proof li { display: flex; gap: 12px; justify-content: space-between; padding-block: 7px; font-size: 14px; }
+.lx-proof li > [data-pass] { flex: none; font-size: 13px; color: var(--lx-muted); font-weight: 600; }
+.lx-proof li > [data-pass=true] { color: var(--lx-good); }
+
+/* My ICP and settings */
+.zic-dialog .lx-panel > button + p, .zic-dialog .lx-editor label + p { margin-top: 12px; }
+.zic-dialog .lx-templates { margin-block: 16px; }
+.zic-dialog .lx-profile { border-top: 1px solid var(--lx-line); margin-top: 16px; padding-top: 16px; }
+.lx-line label { display: flex; gap: 10px; align-items: center; flex: 1; }
+.lx-line > span { color: var(--lx-muted); font-size: 13px; }
+.lx-profile > small { margin: 2px 0 10px 29px; }
+.lx-groups { margin-left: 28px; }
+.zic-dialog .lx-groups .zic-result { padding-block: 10px; }
+.zic-dialog .lx-groups .zic-result small { font-size: 13px; }
+.zic-dialog :is(input:not([type=checkbox], [type=radio]), textarea, select) {
+  display: block; width: 100%; min-height: 43px; border: 1px solid var(--lx-field); border-radius: 6px;
+  padding: 9px 11px; color: var(--lx-ink); background: var(--lx-paper); font-size: 15px; font-weight: 400;
+}
+.zic-dialog textarea { resize: vertical; }
+.zic-dialog :is(input[type=checkbox], input[type=radio]) {
+  flex: none; appearance: auto; accent-color: var(--lx-action); margin: 0; width: 18px; height: 18px;
+}
+.zic-dialog form :is(label, legend) { display: block; color: var(--lx-ink); font-size: 14px; font-weight: 600; }
+.zic-dialog form :is(label, fieldset) + :is(label, fieldset),
+.zic-dialog form :is(p, small) + :is(label, fieldset),
+.zic-dialog form fieldset + .lx-link { margin-top: 18px; }
+.zic-dialog form label > :is(input:not([type=checkbox], [type=radio]), textarea, select) { margin-top: 6px; }
+.zic-dialog form label + small { margin-top: 5px; }
+.zic-dialog form fieldset { border: 0; min-width: 0; }
+.zic-dialog form legend { margin-bottom: 5px; }
+.zic-dialog form fieldset label:has(input[type=checkbox], input[type=radio]) {
+  display: flex; flex-direction: row; gap: 9px; min-height: 35px;
+  margin: 0; align-items: center; font-size: 14px; font-weight: 450; cursor: pointer;
+}
+.lx-levels { display: flex; flex-wrap: wrap; gap: 0 18px; }
+.lx-pair { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.zic-dialog form .lx-pair > label { font-weight: 450; font-size: 13px; color: var(--lx-muted); margin-top: 0; }
+.lx-revenue { margin-top: 12px; }
+.lx-revenue summary {
+  cursor: pointer; color: var(--lx-blue); font-size: 14px; font-weight: 600;
+  padding-block: 8px; line-height: 20px;
+}
+.lx-revenue summary:focus-visible { outline: 2px solid var(--lx-blue); outline-offset: 2px; }
+.zic-dialog .lx-editor [data-remove] { margin-top: 14px; }
+.zic-dialog .lx-editor [data-remove], .zic-dialog .lx-editor [data-delete] { color: var(--lx-error); }
+.lx-remove-confirm .lx-button { margin: 8px 10px 0 0; }
+.zic-dialog form footer {
+  position: sticky; bottom: 0; z-index: 1; padding: 14px var(--pad) 18px;
+  border-top: 1px solid var(--lx-line); background: var(--lx-paper);
+}
+.zic-dialog form footer .zic-options { margin-top: 0; }
+.lx-preview-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; margin-bottom: 9px; }
+.lx-preview-line .lx-link { flex: none; }
+.lx-preview-line small:empty { display: none; }
+.lx-draft section > small { display: block; margin-top: 5px; }
+.lx-draft ul { list-style: none; margin: 0; padding: 0; }
+.lx-draft li { font-size: 15px; padding-top: 12px; }
+.lx-draft li small { display: block; margin-top: 2px; }
+.lx-draft section + section { padding-block: 17px; }
+.zic-dialog .zic-jobs { margin: 18px 0 12px; }
+.zic-dialog .zic-jobs button { margin-top: 18px; }
+
+@media (max-width: 480px) {
+  .zic-dialog { --pad: 17px; border: none; }
+  .zic-dialog .lx-name { font-size: 21px; }
+  .lx-tabs { display: grid; grid-template-columns: repeat(2, 1fr); }
+  .lx-groups { margin-left: 0; }
+  .zic-dialog .lx-line { gap: 8px; }
+  .zic-dialog .lx-identity-head { gap: 12px; }
+  .zic-dialog :is(input:not([type=checkbox],[type=radio]), textarea, select) { font-size: 16px; }
+}
+@media (max-height: 520px) {
+  .zic-dialog form footer { position: static; }
+}

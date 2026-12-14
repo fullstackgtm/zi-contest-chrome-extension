@@ -1,346 +1,386 @@
-import { TIERS } from "../src/classify.js";
+import { freshProfile, freshReport } from "../src/cache.js";
+import { TIERS, rangeText, badgeFor } from "../src/classify.js";
+import "../src/icp.js";
 
-const $ = (id) => document.getElementById(id);
-const send = (msg) => chrome.runtime.sendMessage(msg);
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-
-let settings;
-
-async function loadSettings() {
-  settings = await send({ type: "settings:get" });
-  $("mode").value = settings.mode;
-  $("mcp-url").value = settings.mcpUrl || "";
-  $("token").value = settings.token || "";
-  $("client-name").value = settings.oauthClient?.name || "";
-  $("client-id").value = settings.oauthClient?.id || "";
-  $("client-secret").value = settings.oauthClient?.secret || "";
-  $("past").value = (settings.me.pastEmployers || []).join("\n");
-  $("me-kind").value = settings.me.kind || "Operator";
-  $("fade-far").checked = !!settings.fadeFar;
-  $("live-fields").hidden = settings.mode !== "live";
-  renderTiers();
-  renderPill();
-  await renderAuth();
-  await renderAi();
-}
-
-// ------------------------------------------------------------ on-device AI
-
-const AI_TEXT = {
-  available: "Ready. Reads bios the rules can't parse, on this device (Gemini Nano). Nothing leaves your machine.",
-  downloadable: "Chrome's on-device model isn't downloaded yet (a one-time download of a few GB).",
-  downloading: "Chrome is downloading the on-device model…",
-  unavailable: "Chrome says its on-device model isn't available here. chrome://on-device-internals shows why. Rule-based matching still works.",
-  unsupported: "This Chrome has no built-in AI (needs Chrome 138+). Rule-based matching still works.",
+const $ = id => document.getElementById(id);
+const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const model = globalThis.LinkedXModel;
+const fit = globalThis.LinkedXFit;
+const send = msg => chrome.runtime.sendMessage(msg);
+const feedback = (id, text) => {
+  $(id).textContent = text;
+  $(id).hidden = !text;
 };
+let settings, auth, access, focusHandle;
+let detailSequence = 0, recentSequence = 0, authSequence = 0;
+const connected = () => !!(auth?.signedIn || auth?.pastedToken);
+const live = () => connected() && settings.mode === "live";
+const labels = { icp: "ICP matches", stage: "My stage", saved: "Saved people", past: "Past employers", titles: "Known titles" };
+const recentView = { filter: "all", expanded: false };
 
-async function renderAi() {
-  const a = await send({ type: "ai:status" });
-  $("ai-match").checked = a.enabled !== false;
-  $("ai-state").textContent = AI_TEXT[a.availability] || a.availability;
-  $("ai-download").hidden = a.availability !== "downloadable";
+async function save(patch) {
+  const next = await send({ type: "settings:set", patch });
+  if (next?.error || !next) throw new Error("Couldn’t save changes. Try again.");
+  settings = next;
+  renderPreferences();
+  return next;
 }
 
-$("ai-match").addEventListener("change", async () => {
-  settings = await send({ type: "settings:set", patch: { aiMatch: $("ai-match").checked } });
-});
-
-// The model download has to start from a click, so it happens here, not in the worker.
-$("ai-download").addEventListener("click", async () => {
-  const btn = $("ai-download");
-  btn.disabled = true;
+// Auto-saving controls must revert on failure. Put the message beside the
+// changed control even when the account section has scrolled out of view.
+const saveError = document.createElement("p");
+saveError.setAttribute("role", "alert");
+async function changePreference(control, patch) {
+  saveError.remove();
   try {
-    const lm = await LanguageModel.create({
-      expectedInputs: [{ type: "text", languages: ["en"] }],
-      expectedOutputs: [{ type: "text", languages: ["en"] }],
-      monitor(m) {
-        m.addEventListener("downloadprogress", (e) => {
-          $("ai-state").textContent = `Downloading Chrome's on-device model… ${Math.round(e.loaded * 100)}%`;
-        });
-      },
-    });
-    lm.destroy();
-  } catch (e) {
-    $("ai-state").textContent = `Download failed: ${e.message}`;
+    await save(patch);
+  } catch {
+    renderPreferences();
+    const row = control.closest("label, .row, .tiers") || control;
+    row.after(saveError);
+    saveError.textContent = "Couldn’t save this change. Try again.";
   }
-  btn.disabled = false;
-  await renderAi();
-});
-
-// ------------------------------------------------------------ ZoomInfo account
-
-async function renderAuth() {
-  const a = await send({ type: "auth:status" });
-  $("redirect-uri").value = a.redirectUri || "";
-  $("client-id").placeholder = a.clientSource === "config.local.json" ? "Using config.local.json" : "";
-  $("signin").hidden = a.signedIn;
-  $("signout").hidden = !a.signedIn;
-  const u = a.user || {};
-  const who = u.login || u.email || u.name;
-  $("auth-state").textContent = a.signedIn
-    ? `Signed in${who ? ` as ${who}` : ""}. Company sizing uses free ZoomInfo searches; only role lookups use credits.`
-    : a.pastedToken
-      ? "Not signed in. Using the access token pasted in Settings."
-      : settings.mode === "live"
-        ? "Not signed in. Live lookups need your ZoomInfo sign-in."
-        : "Not signed in. Badges use sample data until you sign in.";
+}
+function renderPreferences() {
+  $("skin").checked = settings.skin;
+  $("fade-label").hidden = settings.skin;
+  $("fade-far").checked = !!settings.fadeFar;
+  $("ai-match").checked = settings.aiMatch !== false;
+  $("me-kind").value = settings.me.kind || "";
+  const me = TIERS.find(t => t.id === settings.me.tier);
+  $("stage-state").textContent = me?.label || "Unset";
+  $("clear-stage").hidden = !me;
+  for (const button of $("tier-buttons").querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.tier === me?.id));
+  }
+  const profiles = settings.icps || [];
+  const active = profiles.filter(p => p.enabled);
+  $("icp-count").textContent = profiles.length ? active.length + " active" : "";
+  const summary = active.length ? active.map(p => p.name).join(", ")
+    : profiles.length ? "No active profiles. Enable one to see matches."
+    : "Choose your ideal customer profile to highlight people by role, industry, size or location.";
+  const filter = settings.skin && live() && access?.companies && labels[settings.feedFilter];
+  $("icp-state").textContent = summary + (filter ? " · Showing " + filter : "");
+  $("reset-filter").hidden = !filter;
+  $("open-icp").classList.toggle("secondary", !live());
+  $("open-icp").textContent = !settings.skin ? "Turn on LinkedX and open My ICP" : profiles.length ? "Edit my ICP on X" : "Set up my ICP on X";
+  $("allowance").hidden = !connected();
+  const { approved, used } = settings.budget;
+  $("allowance-state").textContent = Math.max(0, approved - used) + " left";
+  $("approval-text").textContent = used + " of " + approved + " requests used.";
+  $("approval").hidden = used < approved;
+  if (used >= approved && live()) $("allowance").open = true;
+  renderAccount();
 }
 
-$("signin").addEventListener("click", async () => {
-  // Save client overrides first so the worker registers with them.
-  settings = await send({ type: "settings:set", patch: { mcpUrl: $("mcp-url").value.trim(), oauthClient: readClientFields() } });
-  $("signin").disabled = true;
-  $("signin").textContent = "Waiting for ZoomInfo…";
-  $("auth-error").hidden = true;
+function renderAccount() {
+  if (!auth) return;
+  const user = auth.user || {};
+  const name = user.login || user.email || user.name;
+  const state = live() ? model.searchAccess(access) : null;
+  $("mode-pill").textContent = state?.label || (connected() ? "Paused" : "Signed out");
+  $("mode-pill").classList.toggle("live", state?.label === "Connected");
+  feedback("access-state", state?.retry ? state.detail : "");
+  $("recheck").hidden = !state?.retry;
+  $("auth-state").textContent = live() ? auth.signedIn ? "Signed in" + (name ? " as " + name : "") + "." : "Using a saved access token."
+    : connected() ? "Lookups are paused. Resume to see job titles and companies on X."
+    : "Connect your account to see job titles and companies on X.";
+  $("redirect-uri").value = auth.redirectUri || "";
+  $("client-id").placeholder = auth.clientSource === "config.local.json" ? "Configured on this device" : "";
+  $("signin").hidden = connected();
+  $("signout").hidden = !connected();
+  $("signout").textContent = auth.signedIn ? "Sign out" : "Disconnect";
+  $("pause").hidden = !connected();
+  $("pause").textContent = live() ? "Pause lookups" : "Resume lookups";
+  $("discover").disabled = !connected();
+}
+
+async function refreshAuth(refresh = false) {
+  const sequence = ++authSequence;
+  const next = await send({ type: "auth:status" });
+  if (sequence !== authSequence) return;
+  auth = next || {};
+  if (!live()) access = null;
+  renderPreferences();
+  if (live()) {
+    const result = await send({ type: "research:warm", refresh }).catch(() => null);
+    if (sequence !== authSequence) return;
+    access = result?.access || { error: true, companies: false, titles: false };
+    renderPreferences();
+  }
+  await renderRecent();
+  if (focusHandle && !live()) closeDetail();
+  else if (focusHandle) renderDetail(focusHandle);
+}
+$("recheck").addEventListener("click", e => busy(e.currentTarget, "Checking…", async () => {
+  await refreshAuth(true);
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id != null) {
+    try { await chrome.tabs.sendMessage(tab.id, { type: "access:checked" }); } catch { /* No LinkedX feed here. */ }
+  }
+  if ($("recheck").hidden) $("pause").focus({ preventScroll: true });
+}, "auth-error"));
+async function busy(button, label, task, errorId) {
+  if (button.disabled) return;
+  const before = button.textContent;
+  button.disabled = true;
+  button.textContent = label;
+  feedback(errorId, "");
+  try {
+    await task();
+  } catch (error) {
+    feedback(errorId, error.message || "Couldn’t complete this action. Try again.");
+  } finally {
+    button.disabled = false;
+    if (button.textContent === label) button.textContent = before;
+  }
+}
+$("signin").addEventListener("click", e => busy(e.currentTarget, "Waiting for ZoomInfo…", async () => {
   const r = await send({ type: "auth:signin" });
-  $("signin").disabled = false;
-  $("signin").textContent = "Sign in with ZoomInfo";
   if (r?.error) {
-    $("auth-error").textContent = r.error;
-    $("auth-error").hidden = r.kind === "cancelled";
+    if (r.kind !== "cancelled") feedback("auth-error", r.error);
     if (r.kind === "vendor") {
       $("settings").open = true;
-      document.querySelector("details.adv").open = true;
+      document.querySelector(".adv").open = true;
+      feedback("saved", "Enter your approved ZoomInfo client ID, save the connection and sign in again.");
       $("client-id").focus();
     }
-  }
-  settings = await send({ type: "settings:get" });
-  await loadSettings();
-});
-
-$("signout").addEventListener("click", async () => {
-  await send({ type: "auth:signout" });
-  $("auth-error").hidden = true;
-  await renderAuth();
-});
-
-function readClientFields() {
-  return { name: $("client-name").value.trim(), id: $("client-id").value.trim(), secret: $("client-secret").value.trim() };
-}
-
-function renderPill() {
-  const pill = $("mode-pill");
-  if (settings.mode === "live") {
-    pill.textContent = "ZoomInfo live · free lookups";
-    pill.className = "pill live";
-  } else {
-    pill.textContent = "Sample data";
-    pill.className = "pill sample";
-  }
-  const out = settings.mode === "live" && settings.budget.used >= settings.budget.approved;
-  $("approval").hidden = !out;
-  $("approval-text").textContent = `${settings.budget.used} paid role lookups made. Company badges keep working (they use free searches); approve more to look up roles.`;
-}
-
-function renderTiers() {
-  $("tier-buttons").innerHTML = TIERS.map((t) => {
-    const range = t.max === Infinity ? "2,000+" : t.id === "solo" ? "1–9" : t.id === "startup" ? "10–199" : "200–1,999";
-    return `<button class="tier tier-${t.id} ${settings.me.tier === t.id ? "on" : ""}" data-tier="${t.id}">
-      <span>${t.label}</span><small>${range}</small></button>`;
-  }).join("");
-}
-
-$("tier-buttons").addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-tier]");
-  if (!b) return;
-  settings = await send({ type: "settings:set", patch: { me: { ...settings.me, tier: b.dataset.tier } } });
-  renderTiers();
-  renderRecent();
-});
-$("me-kind").addEventListener("change", async () => {
-  settings = await send({ type: "settings:set", patch: { me: { ...settings.me, kind: $("me-kind").value } } });
-  renderRecent();
-});
-$("fade-far").addEventListener("change", async () => {
-  settings = await send({ type: "settings:set", patch: { fadeFar: $("fade-far").checked } });
-});
-$("mode").addEventListener("change", () => ($("live-fields").hidden = $("mode").value !== "live"));
-
-$("approval").addEventListener("click", async (e) => {
-  const extra = Number(e.target.dataset?.extra);
-  if (!extra) return;
-  settings = await send({ type: "budget:approve", extra });
-  renderPill();
-});
-
-$("save").addEventListener("click", async () => {
-  settings = await send({
-    type: "settings:set",
-    patch: {
-      mode: $("mode").value,
-      mcpUrl: $("mcp-url").value.trim(),
-      token: $("token").value.trim(),
-      oauthClient: readClientFields(),
-      tools: { company: $("tool-company").value || "", person: $("tool-person").value || "" },
-      me: { ...settings.me, pastEmployers: $("past").value.split("\n").map((s) => s.trim()).filter(Boolean) },
-    },
-  });
-  renderPill();
-  $("saved").hidden = false;
-  setTimeout(() => ($("saved").hidden = true), 1500);
-});
-$("clear").addEventListener("click", async () => {
-  await send({ type: "cache:clear" });
-  renderRecent();
-  $("detail").hidden = true;
-});
-
-$("discover").addEventListener("click", async () => {
-  // Save first so the worker uses the token just typed.
-  settings = await send({ type: "settings:set", patch: { mcpUrl: $("mcp-url").value.trim(), token: $("token").value.trim() } });
-  $("tool-list").innerHTML = `<li class="hint">Connecting…</li>`;
-  const tools = await send({ type: "tools:list" });
-  if (!Array.isArray(tools)) {
-    $("tool-list").innerHTML = `<li class="err">${esc(tools?.error || "Could not list tools")}</li>`;
     return;
   }
-  $("tool-list").innerHTML = tools.map((t) => `<li><code>${esc(t.name)}</code> ${esc((t.description || "").slice(0, 120))}</li>`).join("");
-  const opts = (sel) => `<option value="">Auto-pick</option>` + tools.map((t) => `<option ${sel === t.name ? "selected" : ""}>${esc(t.name)}</option>`).join("");
-  $("tool-company").innerHTML = opts(settings.tools.company);
-  $("tool-person").innerHTML = opts(settings.tools.person);
-  $("tool-pickers").hidden = false;
+  settings = await send({ type: "settings:get" });
+  await refreshAuth();
+}, "auth-error"));
+$("signout").addEventListener("click", e => busy(e.currentTarget, "Disconnecting…", async () => {
+  const result = await send({ type: "auth:signout" });
+  if (result?.error) throw new Error(result.error);
+  $("token").value = "";
+  $("tool-list").replaceChildren();
+  closeDetail();
+  await refreshAuth();
+}, "auth-error"));
+$("pause").addEventListener("click", e => busy(e.currentTarget, live() ? "Pausing…" : "Resuming…", async () => {
+  await save({ mode: live() ? "sample" : "live" });
+  if (!live()) closeDetail();
+  await refreshAuth();
+}, "auth-error"));
+$("skin").addEventListener("change", e => changePreference(e.currentTarget, { skin: $("skin").checked }));
+$("reset-filter").addEventListener("click", e => changePreference(e.currentTarget, { feedFilter: "all" }));
+$("open-icp").addEventListener("click", e => busy(e.currentTarget, "Opening…", async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!settings.skin) await save({ skin: true });
+  let result;
+  if (tab?.id != null) {
+    try { result = await chrome.tabs.sendMessage(tab.id, { type: "icp:open" }); } catch { /* No content script on this tab. */ }
+  }
+  if (!result?.ok) throw new Error(result?.error || "Open X in this window and try again. If X is already open, refresh the tab.");
+  feedback("icp-feedback", "My ICP is open in this tab.");
+}, "icp-feedback"));
+
+$("tier-buttons").innerHTML = TIERS.map(t => `<button class="option" data-tier="${t.id}">
+  ${t.label}${rangeText(t) !== t.label ? `<small>${rangeText(t)}</small>` : ""}</button>`).join("");
+$("tier-buttons").addEventListener("click", e => {
+  const button = e.target.closest("button");
+  if (button) changePreference(button, { me: { tier: button.dataset.tier } });
 });
-
-// ------------------------------------------------------------ author detail
-
-async function getResult(handle) {
-  const key = `p:${handle.toLowerCase()}`;
-  return (await chrome.storage.local.get(key))[key];
-}
-
-function badgeHtml(r, { short = false } = {}) {
-  if (r?.status !== "sized") return `<span class="badge muted">${esc({ anonymous: "no company", unmatched: "not found", "needs-approval": "approve lookups", error: "error" }[r?.status] || "…")}</span>`;
-  const b = r.badge;
-  // In the list the chip color already says the stage: show headcount and kind only.
-  const text = short
-    ? `${esc(b.employeesLabel)}${b.kind !== "Operator" ? " · " + esc(b.kind) : ""}`
-    : `${esc(b.tierLabel)} · ${esc(b.employeesLabel)}${b.kind !== "Operator" ? " · " + esc(b.kind) : ""}`;
-  return `<span class="badge tier-${b.tier} rel-${b.relevance}" title="${esc(b.tierLabel)}">${text}${b.pastEmployer ? " ★" : ""}</span>`;
-}
-
-const REL_TEXT = {
-  match: "Same stage as you. Their playbook probably transfers.",
-  near: "One stage away. Read with some translation.",
-  far: "Very different scale from you. Their constraints aren't yours.",
-  unknown: "",
+$("clear-stage").addEventListener("click", e => changePreference(e.currentTarget, { me: { tier: "", kind: "" } }));
+$("me-kind").addEventListener("change", e => changePreference(e.currentTarget, { me: { kind: $("me-kind").value } }));
+$("save-past").addEventListener("click", e => busy(e.currentTarget, "Saving…", async () => {
+  const pastEmployers = [...new Set($("past").value.split(/[,\n]+/).map(s => s.trim()).filter(Boolean))];
+  await save({ me: { pastEmployers } });
+  feedback("stage-confirm", "Past employers saved.");
+}, "stage-confirm"));
+$("past").addEventListener("input", () => feedback("stage-confirm", ""));
+$("fade-far").addEventListener("change", e => changePreference(e.currentTarget, { fadeFar: $("fade-far").checked }));
+$("approval").addEventListener("click", async e => {
+  const extra = Number(e.target.dataset?.extra);
+  if (!extra) return;
+  await busy(e.target, "Saving…", async () => {
+    const next = await send({ type: "budget:approve", extra });
+    if (!next?.budget || next.error) throw new Error("Couldn’t increase the research allowance. Try again.");
+    settings = next;
+    renderPreferences();
+    $("allowance").querySelector("summary").focus({ preventScroll: true });
+  }, "allowance-error");
+});
+const aiText = {
+  available: "Chrome can read unclear bios on this device. Company and role lookups still go to ZoomInfo.",
+  downloadable: "Optional. Chrome needs a one-time model download of several gigabytes.",
+  downloading: "Chrome is downloading the model…",
+  unavailable: "On-device AI is unavailable. Standard matching still works.",
+  unsupported: "This browser doesn’t support on-device AI. Standard matching still works.",
 };
+async function renderAi() {
+  const a = await send({ type: "ai:status" });
+  $("ai-state").textContent = aiText[a.availability] || aiText.unavailable;
+  $("ai-download").hidden = a.availability !== "downloadable";
+}
+$("ai-match").addEventListener("change", e => changePreference(e.currentTarget, { aiMatch: $("ai-match").checked }));
+$("ai-download").addEventListener("click", e => busy(e.currentTarget, "Downloading…", async () => {
+  const lm = await LanguageModel.create({
+    expectedInputs: [{ type: "text", languages: ["en"] }],
+    expectedOutputs: [{ type: "text", languages: ["en"] }],
+    monitor(m) {
+      m.addEventListener("downloadprogress", event => feedback("ai-state", "Downloading… " + Math.round(event.loaded * 100) + "%"));
+    },
+  });
+  lm.destroy();
+  $("ai-state").hidden = false;
+  await renderAi();
+}, "ai-state"));
 
-async function renderDetail(handle) {
-  const r = await getResult(handle);
+$("clear").addEventListener("click", e => busy(e.currentTarget, "Clearing…", async () => {
+  const result = await send({ type: "cache:clear" });
+  if (result?.error) throw new Error(result.error);
+  closeDetail();
+  await renderRecent();
+  feedback("cache-status", "Cache cleared. Visible posts can be checked again.");
+}, "cache-status"));
+$("save").addEventListener("click", e => busy(e.currentTarget, "Saving…", async () => {
+  const token = $("token").value.trim();
+  if (!$("mcp-url").reportValidity()) return;
+  await save({
+    mcpUrl: $("mcp-url").value.trim(), token,
+    oauthClient: { name: $("client-name").value.trim(), id: $("client-id").value.trim(), secret: $("client-secret").value.trim() },
+    ...(!auth.signedIn && token !== settings.token ? { mode: token ? "live" : "sample" } : {}),
+  });
+  await refreshAuth();
+  feedback("saved", "Connection settings saved.");
+}, "saved"));
+$("discover").addEventListener("click", e => busy(e.currentTarget, "Checking…", async () => {
+  const tools = await send({ type: "tools:list" });
+  if (!Array.isArray(tools)) throw new Error(tools?.error || "Couldn’t check tool access.");
+  $("tool-list").innerHTML = tools.map(t => `<li><code>${esc(t.name)}</code></li>`).join("");
+  feedback("saved", tools.length + " tools available to this account.");
+}, "saved"));
+// Read the same company enrichment as the feed. Never mix data sources or
+// persist the enrichment into the longer-lived author cache.
+async function loadPeople(handles) {
+  if (!live()) return [];
+  const keys = handles.map(h => "p:" + h.toLowerCase());
+  const store = keys.length ? await chrome.storage.local.get(keys) : {};
+  const people = keys.map(k => store[k]).filter(r => r?.mode === "live" && freshProfile(r));
+  const reportKey = r => "report:" + r.company?.id + ":overview";
+  const ids = [...new Set(people.filter(r => r.company?.id).map(reportKey))];
+  const reports = ids.length ? await chrome.storage.local.get(ids) : {};
+  const active = (settings.icps || []).filter(p => p.enabled);
+  for (const r of people) {
+    r.matches = [];
+    if (!r.company) continue;
+    const report = reports[reportKey(r)];
+    if (report?.company && freshReport(report)) {
+      r.company = { ...r.company, ...report.company, matchAmbiguous: r.company.matchAmbiguous };
+    }
+    r.badge = badgeFor(r.company, settings.me);
+    r.matches = active.filter(p => fit.evaluate(p, r).fits).map(p => p.name);
+  }
+  return people;
+}
+function summary(r) {
+  if (model.uncertainty(r)) return "Uncertain employer";
+  if (!model.identified(r)) return { error: "Lookup failed", unmatched: "No match" }[r.status] || "No confirmed employer";
+  return [r.person?.title, r.company.name].filter(Boolean).join(" at ");
+}
+function closeDetail() {
+  focusHandle = null;
+  ++detailSequence;
+  $("detail").hidden = true;
+  chrome.storage.session.remove("focus");
+}
+async function renderDetail(handle, move = false) {
+  const seq = ++detailSequence;
+  focusHandle = handle;
+  const [r] = await loadPeople([handle]);
+  if (seq !== detailSequence || !live()) return;
   const el = $("detail");
+  const whyOpen = !move && el.querySelector(".why")?.open;
   el.hidden = false;
+  const controls = '<button id="close-detail" class="linkish">Close details</button>';
   if (!r) {
-    el.innerHTML = `<h2>@${esc(handle)}</h2><p class="hint">Sizing…</p>`;
+    el.innerHTML = `<div class="line"><h2 tabindex="-1">@${esc(handle)}</h2>${controls}</div><p class="hint">No lookup available. Open this author on X to check again.</p>`;
+    if (move) el.querySelector("h2").focus();
     return;
   }
   const c = r.company;
-  const prov = c?.provenance;
-  const srcCell = prov ? `<span class="src ${prov.source.startsWith("ZoomInfo") ? "zi" : "sample"}" title="${esc(JSON.stringify(prov.args))}">${esc(prov.source)}${prov.tool ? `<code>${esc(prov.tool)}</code>` : ""}</span>` : "";
-  const xSrc = `<span class="src x">X profile</span>`;
-  const rows = [];
-  rows.push(["Name", esc(r.profile.name || "—"), xSrc]);
-  if (r.profile.bio) rows.push(["Bio", esc(r.profile.bio), xSrc]);
-  if (r.profile.website) rows.push(["Website", esc(r.profile.website), xSrc]);
-  if (c) {
-    rows.push(["Company", `<strong>${esc(c.name)}</strong>${c.domain ? ` <span class="hint">${esc(c.domain)}</span>` : ""}`, srcCell]);
-    rows.push(["Employees", esc(c.employees?.toLocaleString() ?? "—"), srcCell]);
-    if (c.revenueUsd) rows.push(["Revenue", esc(r.badge.revenueLabel), srcCell]);
-    if (c.industry) rows.push(["Industry", esc([c.industry, ...(c.subIndustries || [])].filter(Boolean).join(" › ")), srcCell]);
-    if (c.hq) rows.push(["HQ", esc(c.hq), srcCell]);
-    rows.push(["Size tier", esc(r.badge.tierLabel), `<span class="src calc">Computed from employees</span>`]);
-    rows.push(["Kind", esc(r.badge.kind), `<span class="src calc">Computed from industry</span>`]);
+  const uncertain = model.uncertainty(r);
+  const facts = [
+    [uncertain ? "Possible employer" : "Company", c?.name], ["Website", c?.domain], ["Employees", c?.employees?.toLocaleString("en-US")],
+    ["Revenue (USD)", r.badge?.revenueLabel], ["Industry", [...new Set([c?.industry, ...(c?.subIndustries || [])].filter(Boolean))].join(" · ")],
+    ["Headquarters", c?.hq], ["Stage", r.badge?.tierLabel], ["Business type", r.badge?.kind],
+  ];
+  const chain = (r.steps || []).map(s => `<li>${esc(s.text)}</li>`).join("");
+  const provenance = [r.candidate?.source, c?.provenance?.tool, !uncertain && r.person?.provenance?.tool].filter(Boolean).join(" · ");
+  const lookup = access?.titles && model.identified(r) && !r.person && !["not-found", "unavailable"].includes(r.personStatus);
+  el.innerHTML = `<div class="line"><h2 tabindex="-1">${esc(r.profile?.name || "@" + handle)}</h2>${controls}</div>
+    <a href="https://x.com/${encodeURIComponent(handle)}" target="_blank" rel="noopener noreferrer">@${esc(handle)}</a>
+    ${!uncertain && r.person?.title ? `<p><strong>${esc(r.person.title)}</strong></p>` : ""}
+    ${r.profile?.bio ? `<p>${esc(r.profile.bio)}</p>` : ""}
+    ${uncertain || !c ? `<p class="hint">${esc(uncertain || summary(r))}.${uncertain ? " Excluded from ICP matches." : ""}</p>` : ""}
+    ${r.matches.length ? `<p class="live">Matches ${esc(r.matches.join(", "))}</p>` : ""}
+    ${!uncertain && r.badge?.relevance === "match" ? '<p class="hint">Matches your stage.</p>' : ""}
+    ${c ? `<dl>${facts.filter(([, v]) => v).map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>` : ""}
+    <details class="why" ${whyOpen ? "open" : ""}><summary>Lookup sources</summary>
+      ${r.profile?.website ? `<p>X profile · ${esc(r.profile.website)}</p>` : ""}
+      ${provenance ? `<p>${esc(provenance)}</p>` : ""}
+      ${r.candidate?.evidence ? `<p>${esc(r.candidate.evidence)}</p>` : ""}<ol>${chain}</ol></details>
+    <div class="row">${lookup ? '<button id="person-btn">Check title for free</button>' : ""}
+      <button id="rerun" class="secondary" ${access?.companies ? "" : "disabled"}>Check again</button></div>
+    <p id="detail-note" role="status" hidden></p>`;
+  if (move) {
+    el.scrollIntoView?.({ block: "start" });
+    el.querySelector("h2").focus({ preventScroll: true });
   }
-  if (r.person) {
-    const pp = r.person.provenance;
-    const ps = `<span class="src ${pp.source.startsWith("ZoomInfo") ? "zi" : "sample"}">${esc(pp.source)}${pp.tool ? `<code>${esc(pp.tool)}</code>` : ""}</span>`;
-    rows.push(["Title", esc(r.person.title || "—"), ps]);
-    if (r.person.seniority) rows.push(["Seniority", esc(r.person.seniority), ps]);
+  async function lookupAgain(type) {
+    const result = await send(type === "person" ? { type, handle } : { type, profile: r.profile, force: true });
+    if (handle !== focusHandle) return;
+    await renderDetail(handle);
+    if (!result || result.error || result.personError) feedback("detail-note", "Couldn’t complete the lookup. Check ZoomInfo and try again.");
+    else if (result.personStatus === "not-found" || result.personStatus === "unavailable") feedback("detail-note", "No confirmed job title was found.");
+    else feedback("detail-note", "Lookup updated.");
   }
-
-  const chain = [
-    ...(r.candidate ? [`<li><strong>Matched on:</strong> ${esc(r.candidate.evidence)} <span class="hint">(${esc(r.candidate.source)}, ${Math.round(r.candidate.confidence * 100)}%)</span></li>`] : []),
-    ...r.steps.map((s) => `<li>${esc(s.text)}</li>`),
-  ].join("");
-
-  const personBtn = c && !r.person
-    ? `<button id="person-btn">${r.personStatus === "not-found" ? "No contact match" : `Look up their role${settings.mode === "live" ? " (free)" : ""}`}</button>`
-    : "";
-
-  el.innerHTML = `
-    <div class="detail-head">
-      <div><h2>${esc(r.profile.name || "@" + r.handle)}</h2><a class="hint" href="https://x.com/${esc(r.handle)}" target="_blank">@${esc(r.handle)}</a></div>
-      ${badgeHtml(r)}
-    </div>
-    ${r.badge?.relevance && REL_TEXT[r.badge.relevance] ? `<p class="rel rel-${r.badge.relevance}">${REL_TEXT[r.badge.relevance]}</p>` : ""}
-    ${r.status === "anonymous" ? `<p class="hint">This profile names no company: no website, affiliation badge or employer in the bio.</p>` : ""}
-    <table class="facts"><thead><tr><th>Fact</th><th>Value</th><th>Source</th></tr></thead><tbody>
-      ${rows.map(([k, v, s]) => `<tr><td>${k}</td><td>${v}</td><td>${s}</td></tr>`).join("")}
-    </tbody></table>
-    <details class="why"><summary>How we got here</summary><ol>${chain}</ol></details>
-    <div class="row">${personBtn}<button class="ghost" id="rerun">Re-run</button></div>`;
-
-  $("person-btn")?.addEventListener("click", async () => {
-    $("person-btn").textContent = "Looking up…";
-    await send({ type: "person", handle: r.handle });
-    renderDetail(r.handle);
-    settings = await send({ type: "settings:get" });
-    renderPill();
-  });
-  $("rerun").addEventListener("click", async () => {
-    await send({ type: "size", profile: r.profile, force: true });
-    renderDetail(r.handle);
-  });
+  $("person-btn")?.addEventListener("click", e => busy(e.currentTarget, "Checking…", () => lookupAgain("person"), "detail-note"));
+  $("rerun").addEventListener("click", e => busy(e.currentTarget, "Checking…", () => lookupAgain("size"), "detail-note"));
 }
-
-// ------------------------------------------------------------ recent + mix
-
-// Filter and expansion survive re-renders (new authors arrive while you read).
-const recentView = { filter: "all", expanded: false };
-const COLLAPSED_ROWS = 8;
+$("detail").addEventListener("click", e => {
+  if (e.target.id !== "close-detail") return;
+  const item = [...$("recent").querySelectorAll("button")].find(b => b.dataset.handle === focusHandle);
+  closeDetail();
+  (item || $("open-icp")).focus();
+});
 
 async function renderRecent() {
+  const seq = ++recentSequence;
   const { recent = [] } = await chrome.storage.local.get("recent");
-  const keys = recent.map((h) => `p:${h.toLowerCase()}`);
-  const store = keys.length ? await chrome.storage.local.get(keys) : {};
-  const items = keys.map((k) => store[k]).filter(Boolean);
-  $("recent-empty").hidden = items.length > 0;
-  $("recent-count").textContent = items.length ? `(${items.length})` : "";
-
-  // Mix bar: whose voices you've been reading, by stage.
-  const groupOf = (r) => r.badge?.tier || "unknown";
-  const counts = Object.fromEntries([...TIERS.map((t) => [t.id, 0]), ["unknown", 0]]);
-  for (const r of items) counts[groupOf(r)]++;
-  const total = items.length || 1;
-  $("mix").innerHTML = items.length
-    ? `<div class="bar">${TIERS.map((t) => counts[t.id] ? `<span class="seg tier-${t.id}" style="flex:${counts[t.id]}" title="${t.label}: ${counts[t.id]} (${Math.round((counts[t.id] / total) * 100)}%)"></span>` : "").join("")}${counts.unknown ? `<span class="seg unk" style="flex:${counts.unknown}" title="Unknown: ${counts.unknown}"></span>` : ""}</div>`
-    : "";
-
-  // Filter chips double as the legend: stage, count, share.
-  if (recentView.filter !== "all" && !counts[recentView.filter]) recentView.filter = "all";
-  const chip = (id, label, n, cls = "") =>
-    `<button class="chip ${cls}${recentView.filter === id ? " on" : ""}" data-filter="${id}" aria-pressed="${recentView.filter === id}">` +
-    `${cls ? '<i class="dot"></i>' : ""}${esc(label)} <b>${n}</b></button>`;
-  $("filters").innerHTML = items.length
-    ? chip("all", "All", items.length) +
-      TIERS.filter((t) => counts[t.id]).map((t) => chip(t.id, t.label, counts[t.id], `tier-${t.id}`)).join("") +
-      (counts.unknown ? chip("unknown", "Unknown", counts.unknown, "unk") : "")
-    : "";
-
-  const shown = items.filter((r) => recentView.filter === "all" || groupOf(r) === recentView.filter);
-  const visible = recentView.expanded ? shown : shown.slice(0, COLLAPSED_ROWS);
-  $("recent").classList.toggle("expanded", recentView.expanded);
-  $("recent").innerHTML = visible.map((r) => `<li data-handle="${esc(r.handle)}" title="@${esc(r.handle)}">
-      <span class="who">${esc(r.profile.name || r.handle)}</span>
-      <span class="co">${esc(r.company?.name || "")}</span>${badgeHtml(r, { short: true })}</li>`).join("");
-  const more = $("recent-more");
-  more.hidden = shown.length <= COLLAPSED_ROWS;
-  more.textContent = recentView.expanded ? "Show fewer" : `Show all ${shown.length}`;
+  const people = await loadPeople(recent);
+  if (seq !== recentSequence) return;
+  $("recent-count").textContent = people.length ? people.length + " checked" : "";
+  const group = r => model.identified(r) ? r.badge?.tier || "unknown" : "unknown";
+  const counts = { all: people.length };
+  if (people.length && settings.icps?.some(p => p.enabled)) counts.icp = people.filter(r => r.matches.length).length;
+  for (const r of people) counts[group(r)] = (counts[group(r)] || 0) + 1;
+  if (!Object.hasOwn(counts, recentView.filter)) recentView.filter = "all";
+  const tabs = [{ id: "all", label: "All" }, { id: "icp", label: labels.icp }, ...TIERS, { id: "unknown", label: "Unknown" }];
+  const active = document.activeElement?.dataset;
+  $("filters").innerHTML = tabs.filter(t => people.length && Object.hasOwn(counts, t.id)).map(t =>
+    `<button class="option" data-filter="${t.id}" aria-pressed="${recentView.filter === t.id}">${t.label} ${counts[t.id]}</button>`).join("");
+  const shown = people.filter(r => recentView.filter === "icp" ? r.matches.length : recentView.filter === "all" || group(r) === recentView.filter);
+  $("recent-empty").hidden = !!shown.length;
+  $("recent-labels").hidden = !shown.length;
+  $("recent-empty").textContent = people.length ? "No recent authors match an active profile. Edit your ICP or check more authors on X."
+    : live() ? "Scroll through X to check authors." : "Recent authors appear when ZoomInfo lookups are on.";
+  const visible = recentView.expanded ? shown : shown.slice(0, 8);
+  $("recent").innerHTML = visible.map(r => `<li><button data-handle="${esc(r.handle)}">
+    <span><strong>${esc(r.profile?.name || "@" + r.handle)}</strong><small>${esc(summary(r))}</small>
+      ${r.matches.length ? `<small class="live">Matches ${esc(r.matches.join(", "))}</small>` : ""}</span>
+    ${model.identified(r) && r.company.employees > 0 ? `<small title="Employees">${esc(r.badge.employeesLabel)}<span class="sr-only"> employees</span></small>` : ""}</button></li>`).join("");
+  $("recent-more").hidden = shown.length <= 8;
+  $("recent-more").textContent = recentView.expanded ? "Show fewer" : "Show all " + shown.length;
+  if (active?.filter || active?.handle) [...document.querySelectorAll("#filters button, #recent button")]
+    .find(b => active.filter ? b.dataset.filter === active.filter : b.dataset.handle === active.handle)?.focus({ preventScroll: true });
 }
-
-$("filters").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-filter]");
-  if (!b) return;
-  recentView.filter = b.dataset.filter;
+$("filters").addEventListener("click", e => {
+  const id = e.target.closest("button")?.dataset.filter;
+  if (!id) return;
+  recentView.filter = id;
   recentView.expanded = false;
   renderRecent();
 });
@@ -348,27 +388,57 @@ $("recent-more").addEventListener("click", () => {
   recentView.expanded = !recentView.expanded;
   renderRecent();
 });
-
-$("recent").addEventListener("click", (e) => {
-  const li = e.target.closest("[data-handle]");
-  if (li) chrome.storage.session.set({ focus: li.dataset.handle });
+$("recent").addEventListener("click", e => {
+  const handle = e.target.closest("button")?.dataset.handle;
+  if (handle) renderDetail(handle, true);
 });
 
-chrome.storage.session.onChanged.addListener((ch) => {
-  if (ch.focus?.newValue) renderDetail(ch.focus.newValue);
+settings = await send({ type: "settings:get" });
+$("mcp-url").value = settings.mcpUrl || "";
+$("token").value = settings.token || "";
+$("client-name").value = settings.oauthClient?.name || "";
+$("client-id").value = settings.oauthClient?.id || "";
+$("client-secret").value = settings.oauthClient?.secret || "";
+$("past").value = settings.me.pastEmployers.join("\n");
+renderPreferences();
+async function showPanelSection(section) {
+  await chrome.storage.session.remove("panelSection");
+  closeDetail();
+  const node = section === "allowance" && !$("allowance").hidden ? $("allowance") : $("account");
+  if (node.localName === "details") node.open = true;
+  const title = node.querySelector("summary, h2");
+  if (title.localName === "h2") title.tabIndex = -1;
+  title.focus({ preventScroll: true });
+  node.scrollIntoView?.({ block: "start" });
+}
+chrome.storage.session.onChanged.addListener(ch => {
+  if (ch.focus?.newValue) renderDetail(ch.focus.newValue, true);
+  if (ch.panelSection?.newValue) showPanelSection(ch.panelSection.newValue);
 });
-chrome.storage.local.onChanged.addListener(async (ch) => {
+chrome.storage.local.onChanged.addListener(async ch => {
   if (ch.settings) {
+    const prev = settings;
     settings = ch.settings.newValue;
-    renderPill();
+    if (JSON.stringify(prev.me?.pastEmployers) !== JSON.stringify(settings.me.pastEmployers)) {
+      $("past").value = settings.me.pastEmployers.join("\n");
+    }
+    renderPreferences();
+    const changed = prev.lookupRevision !== settings.lookupRevision;
+    if (!live() || changed) closeDetail();
+    if (changed) {
+      access = null;
+      $("tool-list").replaceChildren();
+      $("token").value = settings.token || "";
+    }
+    if (prev.token !== settings.token || prev.mode !== settings.mode || changed) await refreshAuth();
   }
-  if (ch.auth) renderAuth();
-  if (ch.recent) renderRecent();
-  const { focus } = await chrome.storage.session.get("focus");
-  if (focus && ch[`p:${focus.toLowerCase()}`]) renderDetail(focus);
+  if (ch.auth) await refreshAuth();
+  const lookup = Object.keys(ch).some(k => k.startsWith("p:") || k.startsWith("report:"));
+  if (ch.recent || ch.settings || lookup) renderRecent();
+  if (focusHandle && (ch.settings || ch["p:" + focusHandle.toLowerCase()] || Object.keys(ch).some(k => k.endsWith(":overview")))) renderDetail(focusHandle);
 });
-
-await loadSettings();
-await renderRecent();
-const { focus } = await chrome.storage.session.get("focus");
-if (focus) renderDetail(focus);
+await refreshAuth();
+renderAi();
+const { focus, panelSection } = await chrome.storage.session.get(["focus", "panelSection"]);
+if (panelSection) await showPanelSection(panelSection);
+else if (focus && live()) renderDetail(focus, true);

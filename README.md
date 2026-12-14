@@ -1,201 +1,103 @@
-# X Company Context
+# LinkedX
 
-A Chrome extension for x.com that shows each author's company size and kind
-next to their name, using ZoomInfo data. Advice from a 20-person startup, a
-48,000-person enterprise and a demand-gen agency gets read differently. The
-badge tells you which one you're reading before you read the post.
+LinkedX is a Chrome extension that adds job titles, company details, and ideal customer profile (ICP) filters to X. It uses ZoomInfo MCP for company and people searches. X still handles posts, replies, bookmarks, and messages.
 
-- **Badge** on every post: `Startup · 38`, `Enterprise · 48k`, `Startup · 24 · Agency`.
-  Each size has its own color. The badge gets an outline when the company is at
-  your stage, and a ★ when it's one of your past employers.
-- **Side panel** (click a badge or the toolbar icon). It shows every fact with
-  its source: X profile, ZoomInfo MCP plus the tool name, or computed. It also
-  shows the chain from profile to company, and lets you look up the author's
-  title on demand.
-- **The wow moment:** pick your stage in the panel and turn on *Fade far-off
-  companies*. Posts from companies at a very different scale fade out across the
-  timeline, so the advice that's left is from people building something like
-  your company.
+## Try the sample in one minute
 
-## Run it
+Open `dist/LinkedX-demo.html` directly after building or use the supplied standalone demo. It contains fictional profiles, works offline, and resets on reload. No installation or account is required.
 
-1. `chrome://extensions` → turn on Developer mode → **Load unpacked** → pick this folder.
-2. Demo without x.com or credits: `npm run demo`, then open
-   <http://localhost:8765/demo/index.html>. It's a fake timeline of fictional
-   people, sized from `data/sample.js`.
-3. Real x.com: open x.com and scroll. Authors are sized as they scroll into view.
+1. Select **My ICP** in the top bar, then **Founders**.
+2. Under **Employees**, enter `10` for the minimum and `100` for the maximum. The preview should show **2 matches among 7 authors**.
+3. Select **Preview** to compare Maya and Priya with the authors who don’t qualify. One account has no confirmed employer. Choose **Save profile**, then **Show matching posts**.
+4. Select the **Founders** checkmark beside Maya to inspect her role and company size. Open **Northwind Analytics** and choose **Review** next to **Company details**. Select **Cancel**, then **View** next to **Leadership** to find the co-founder.
+5. Close the drawer and choose **Show all posts**. Your profile still highlights matching authors.
 
-Tests: `npm test` (Node 20+, no dependencies).
+All sample reports and prices are simulated. The sample never posts to X, calls ZoomInfo, or spends credits.
 
-## Data sources
+## Install and connect
 
-| Fact | Source |
+1. Extract the extension ZIP, or use the project directory containing `manifest.json`. Chrome runs the extension from source without a build step.
+2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select that directory. If it's already installed, use **Reload** and refresh existing X tabs after saving any drafts.
+3. Open the LinkedX side panel from the extension icon. Choose **Sign in with ZoomInfo** and complete ZoomInfo's sign-in prompt. The professional feed is on by default.
+4. Visit your X home timeline. Select a job title or company to inspect a result. Use **People** to find an author you've already seen in this tab. The Chrome side panel also lets you filter **Recent authors** by ICP or company size across X tabs.
+
+Live access requires an eligible ZoomInfo account and an approved OAuth client for this extension's redirect URI. The release ZIP excludes local credentials. Existing configured installations keep their client and sign-in flow.
+
+### If ZoomInfo requests an approved client
+
+Open **Settings → Advanced connection settings** in the side panel. Use the displayed **Redirect URI** for your integration. Enter the client ID issued for that redirect URI and the secret if required, select **Save connection**, then sign in again. A client name alone works only when ZoomInfo allows registration for that name.
+
+For an unpacked development install, you can instead create a private `config.local.json` beside the manifest. Enter the actual credentials only on your own machine. Omit `secret` for an approved public client.
+
+```json
+{
+  "oauthClient": {
+    "id": "your-issued-client-id",
+    "secret": "your-issued-client-secret"
+  }
+}
+```
+
+The worker uses the saved client ID first, then the local file, then a matching registered client or dynamic registration. It uses the authorization code flow with PKCE and refreshes the session when possible. The optional access token field is a fallback for signed-out development installs. Keep credentials out of source control, screenshots, and shared archives.
+
+## Use LinkedX on X
+
+| Control | What it does |
 | --- | --- |
-| Name, bio, website, affiliation badge | The X profile (page DOM, hover cards, or X's own `UserByScreenName` call made with your logged-in session) |
-| Company, employees, revenue, industry, HQ | ZoomInfo MCP company tool |
-| Title, seniority (on click) | ZoomInfo MCP contact tool |
-| Size tier, kind (Agency/Investor/Media/Operator), relevance | Computed in `src/classify.js` |
-| Your stage, kind, past employers | You, in the panel |
+| **My ICP** | Create, edit, enable, or disable profiles. Start from a template or define your own. **Preview** explains matches, missing details, and failed criteria before you save. |
+| **All posts** | Keep the full timeline and highlight authors who match an active profile. |
+| **ICP matches** | Show posts from matching authors. The toolbar counts posts in the loaded timeline. My ICP counts distinct authors seen in this tab. |
+| **My stage** | Find companies of a similar size and optional business type. Set your stage separately from your ICP. |
+| **Saved people** | Show posts by authors saved locally in this browser. Manage the list under **People → Saved**. |
+| **More** | Filter by your past employers or by authors with known titles. Narrow screens combine filters in one menu. |
+| **People** | Search authors, companies, matches, and saved people by name, handle, role, industry, or location. |
+| **Hiring** | Search X for posts about hiring. Results are ordinary X posts. |
+| **Feed on** | Return to X with compact company badges. Use **Turn on LinkedX** or the side-panel switch to restore the full feed. |
+| **Pause lookups** | Stop automatic searches and restore all posts while keeping the account connected. |
 
-**All ZoomInfo calls are in [`src/zoominfo.js`](src/zoominfo.js).** It talks
-MCP over streamable HTTP (JSON-RPC 2.0) directly to
-`https://mcp.zoominfo.com/mcp`, and its sample backend has the same interface.
-Every result carries `provenance` (source, tool, arguments, time), and the panel
-shows it.
+Filters apply to timelines, searches, and lists. Individual conversations and profile pages keep their context. If 24 posts in a row are skipped, LinkedX pauses so the timeline won't keep loading on its own. Continue checking or return to **All posts**.
 
-### Going live: sign in with ZoomInfo
+### How to read a match
 
-Click **Sign in with ZoomInfo** in the side panel. Chrome opens ZoomInfo's own
-login (Okta/SSO) in a popup, and you approve access. The extension then calls
-the MCP server as you, with your ZoomInfo permissions and credits. It never
-sees your password. Sign out revokes the refresh token.
+Every field you set must match. Comma-separated terms in a field are alternatives. An author can match any enabled profile. Headcount and annual revenue ranges include both endpoints. Enter revenue in millions of US dollars. The location field matches the company headquarters. Use `CA` for California and `Canada` for the country.
 
-This follows the MCP authorization spec ([`src/oauth.js`](src/oauth.js)):
+The stage ranges are 1–9 employees, Startup (10–199), Mid-market (200–1,999), and Enterprise (2,000+). The ranges use employee counts as a proxy for stage. Business type can be inferred from industry or description.
 
-1. `/.well-known/oauth-protected-resource/mcp` → authorization server `https://mcp.zoominfo.com`
-2. `/.well-known/oauth-authorization-server` → authorize, Okta token, register and revoke endpoints
-3. Dynamic client registration with redirect URI
-   `https://nkhcgofmjfbdmigpndeigbnkdmnljban.chromiumapp.org/zoominfo`. The
-   `key` in `manifest.json` fixes the extension ID, so this URI is the same
-   on every machine.
-4. Authorization code with PKCE (S256) and `resource=https://mcp.zoominfo.com/mcp`,
-   through `chrome.identity.launchWebAuthFlow`
-5. Tokens are stored in `chrome.storage.local` and refreshed with
-   `offline_access` before they expire. If the MCP server still returns 401,
-   the token is refreshed once and the call is retried. An expired MCP session
-   gets a new `initialize`.
+**Possible employer** marks weak or conflicting evidence. Open the result to see why. Uncertain employers and missing required fields do not qualify for ICP matches. People using aliases or sharing very little profile information may have no result at all. A match is an inference, and ZoomInfo records can be incomplete or out of date.
 
-**Blocker (checked 2026-12-07):** ZoomInfo's registration endpoint only
-accepts client names on its approved-vendor list. It returns `Vendor with name
-X Company Context was not found in approved vendors`, and the panel shows that
-message. Two ways past it:
+## Research and credits
 
-- ZoomInfo approves the vendor name `X Company Context` for dynamic registration, or
-- ZoomInfo issues a client ID (and secret) for the redirect URI above: create an
-  **MCP App** at developer.zoominfo.com with that Sign-in Redirect URI. Put the
-  values in `config.local.json` in the extension folder (gitignored), or paste
-  them in Settings → Advanced. Either way, sign-in skips registration:
+LinkedX discovers available tools through `tools/list`. Automatic lookups use `search_companies` and `search_contacts` when treated as free. An explicit tool price overrides the defaults. A failed access check keeps posts visible. **Check again** retries discovery.
 
-  ```json
-  { "oauthClient": { "id": "0oa…", "secret": "…" } }
-  ```
+Open a company to see the reports that support lookup by that company's ID. Depending on access, these can include company details, leadership, news, intent, and growth signals. **View** opens a free report. **Review** shows the cost or states that the price is unknown. A paid or unpriced request needs confirmation. LinkedX checks the current price again before running a report and asks for a fresh review if the cost changes. Reopening a fresh cached report reuses it.
 
-Token calls drop the `Origin` header through a declarativeNetRequest session
-rule (`originStripRule` in `src/oauth.js`). ZoomInfo's Okta treats any token
-request with an Origin as a browser request and demands PKCE, but the code
-from ZoomInfo's MCP login isn't bound to our challenge ("Browser requests to
-the token endpoint must use Proof Key for Code Exchange"). We authenticate
-with the client secret, so this is a confidential-client call either way. The
-rule only matches the token and revoke URLs, and only this extension's own
-requests (`tabIds: [-1]` plus the extension ID as initiator). Sending sign-in
-straight to Okta instead gets past the PKCE check, but ZoomInfo then fails with
-"verifyAndUpdateUserContextToken: create user session error".
+The browser starts with a limit of ten potentially billable research requests. The **Research allowance** counts attempts, including requests that fail after approval. ZoomInfo maintains the actual credit balance. LinkedX never buys credits.
 
-Until then, Settings → Advanced → **Access token** takes a bearer token for
-mcp.zoominfo.com, and it is used whenever you're not signed in.
+## Data and limitations
 
-Once you're connected, **List ZoomInfo tools** shows the live tool list. Tools used
-(checked against the live server on 2026-12-07):
+- The extension reads profile details X loads for posts, hover cards, and profile pages. It can request missing X profiles using the current X session and expand `t.co` links. X markup and response formats can change.
+- The resolver considers affiliation, current bio, profile website, business accounts, and linked organizations. It checks domains and company names, rejects conflicting domains, and compares person names and employer evidence before displaying a title. On-device AI can suggest an employer when Chrome's local model is available. Disable it under **Settings**.
+- ZoomInfo receives search terms such as employer names, website domains, person names, and company IDs. LinkedX doesn't request contact enrichment or send leads to a CRM.
+- Chrome local storage holds preferences, sign-in state, ICPs, saved people, and cached results. Author and company lookups can be reused for seven days and reports for 24 hours. **Clear lookup cache** removes lookup results and reports while keeping sign-in, saved people, and ICPs. **Sign out** also clears the connection. Changing accounts or clearing results hides previously saved company details until a fresh lookup. Remove saved people separately.
+- The release includes no analytics service or remote application backend. Changes to X and ZoomInfo can affect coverage. Test with a real account before relying on any particular title or employer.
 
-| Tool | Used for | Credits |
-| --- | --- | --- |
-| `search_companies` (by website or name, pageSize 5) | Name, headcount, revenue, HQ → the size badge | Free |
-| `search_companies` (companyIdList + industryList) | Does this company come back under the agency, VC or media industries? → Agency / Investor / Media kind | Free |
-| `search_contacts` (fullName) | When no company is found: the author as a person → their employer, if the profile backs it up | Free |
-| `search_contacts` (fullName + companyId), on click | Their job title | Free |
+## Develop and verify
 
-Not used: `search_intent`, `search_scoops`, `enrich_company_signals`,
-`account_research` and the audience tools. Those are candidates for a
-"what is this company doing right now" line.
+Tested with Node.js 26, npm, and Python 3. The extension and sample use plain JavaScript. Development dependencies provide DOM fixtures, accessibility checks, and the offline bundler.
 
-### Credits
+```sh
+npm ci
+npm run verify
+```
 
-Sample mode spends nothing. In live mode, badges use only free calls: the
-company search, and the same search filtered to one company ID plus the
-agency, VC and media industry IDs, which tells the kind without a paid
-`enrich_companies`. Only the on-click role lookup (`enrich_contacts`) costs a
-credit and counts against a budget of **10**; when it runs out the panel asks
-you to allow 10 or 50 more. ZoomInfo allows 5 requests a second per user, so
-calls are queued about 220 ms apart and a 429 waits and retries. Results are
-cached for 7 days per company and per author. Each
-author tries at most 2 company candidates, and title lookups only run when you
-click.
+`npm run verify` runs the tests, checks rendered states with the pinned Impeccable CLI, then builds both deliverables. The first design check may download the CLI from npm. Test fixtures use simulated browser APIs and ZoomInfo responses. The integration test runs the worker, feed, and side panel together from compact mode through ICP setup, filtering, pausing, and resuming.
 
-## How an author gets resolved
+| Command | Result |
+| --- | --- |
+| `npm test` | Matching, settings, auth, cost controls, feed, panel, accessibility, and offline demo tests |
+| `npm run check:design` | Scan rendered extension states using fictional data |
+| `npm run build` | Generate `dist/LinkedX-demo.html` and `dist/LinkedX-0.3.0.zip` |
+| `npm run demo:preview` | Run local fixtures at `http://127.0.0.1:8793/demo/`, `/demo/offline/`, `/demo/research/` and `/panel/`. Use `/panel/#setup` for a signed-out panel. |
+| `npm run demo` | Serve `http://127.0.0.1:8765/demo/` for an installed extension using fictional profile lookups |
 
-**Profile data.** `src/page-hook.js` runs inside x.com and reads the
-responses X's own app already downloads. Every timeline item carries the
-author's bio, website, affiliation badge and verified-business flag. It makes
-no requests of its own, and it doesn't depend on X's query ids or bundle names
-(X moved from `main.*.js` to `x-web` assets in late 2026). For accounts that
-weren't in any timeline, such as one mentioned in a bio, the content script
-calls `UserByScreenName` with the query id it saw X use. Hover cards and
-profile pages are a last fallback.
-
-**Candidates** (`src/resolve.js`), ranked by confidence:
-
-1. Affiliation badge → the affiliate account's website (97%), or its name (95%)
-2. Verified business account (gold check): its own website (95%) and name (90%)
-3. Website field, unless it's a link hub like linktr.ee, Substack or GitHub (80%)
-4. Bio `@mention` after a role (`founder of @getsentry`) → that account's website
-   (up to 87%), its display name, the handle, and the handle without brand
-   wrappers (`getsentry` → `sentry`, `northwindhq` → `northwind`)
-5. `Head of Growth at Acme Corp` (70%), employer in the display name
-   (`Jane | Acme`, 60%), domain written in the bio (65%)
-6. Past roles (`prev @bigco`) rank low (30%)
-
-**On-device AI** (`src/llm.js`). When nothing above reaches 60%, or ZoomInfo
-matches none of the rule-based guesses, Chrome's built-in model (Gemini Nano,
-Prompt API) reads the whole profile, including linked accounts. It returns the
-employer, the domain if it's shown somewhere, and whether the account is itself
-a company. It runs locally: no key, no cost, and nothing leaves the machine. Its
-guesses rank 35–65%, below every explicit signal. It needs Chrome 138+ and a
-one-time model download (Settings → Download Chrome's on-device model), and
-it can be turned off there.
-
-**Matching in ZoomInfo** (`bestMatch` in `src/zoominfo.js`). The free
-`search_companies` returns 5 results, and the extension picks the one that
-fits. A domain candidate needs a result on the same domain. A name candidate
-needs a similar name: case, punctuation and suffixes like Inc/Labs/HQ are
-ignored, "Supermicro" matches "Super Micro Computer", and "Demand" doesn't
-match "Demandbase". Live mode tries 3 candidates per author.
-
-Names are weak evidence: ZoomInfo has a Malaysian "Atlan Holdings Berhad" and
-a Bangladeshi "Raindrop eShop". So domains come first. The websites of linked
-accounts (the affiliation badge's account, @mentioned accounts) are unwrapped
-from t.co. A domain that spells a name we also found (atlan.com and "Atlan")
-ranks above that name. A handle like `@raindrop_ai` adds the guess
-raindrop.ai, which counts only if ZoomInfo has exactly that domain. A name
-search that returns two different companies that both fit is marked
-ambiguous, and is used only if no other candidate matches.
-
-When a company was matched by name alone, the on-device model gets a second
-job: name that company's website ("Sentry", mentioned as a developer tool →
-sentry.io). If ZoomInfo has a company on exactly that domain and it's a
-different company from the name match, the badge switches to it. A made-up
-domain finds nothing and the name match stays. Answers are cached per name.
-
-**Person fallback** (`src/people.js`). When nothing in the profile leads to a
-ZoomInfo company, the author's display name ("Stephen Stilwell | GTM
-Engineer" → "Stephen Stilwell") goes to the free `search_contacts`. A match
-counts if the contact's company is named anywhere in the profile, or if
-ZoomInfo has exactly one person by that name, their title shares a role word
-with the bio, and the profile points to no other company. A profile clue for
-a different company (usejog.com) vetoes the match.
-
-Cached results carry a resolver version. They're redone when the logic
-changes or when more profile data turns up than they were built from.
-
-## Known limits
-
-- Tool names and response shapes were checked against the real server, using one
-  free searches and one 1-credit enrich. OAuth discovery and registration were
-  checked against the live server too. A full sign-in, including the token
-  exchange, hasn't run yet because the client isn't an approved vendor yet
-  (see above).
-- X's internal profile API (query id read from X's bundle, feature flags learned
-  from its 400 response) is unofficial and can break. When it fails, profiles
-  are still read from hover cards and profile pages, and the badge says
-  `not found` until one is seen.
-- OAuth tokens and the registered client secret live in `chrome.storage.local`.
-  Other extensions can't read it, but it isn't encrypted on disk.
+The ZIP uses an explicit file list and checks runtime references. Share that archive instead of zipping the workspace. For fixture previews, use an environment without the unpacked extension to avoid double injection.
